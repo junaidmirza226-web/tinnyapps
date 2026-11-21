@@ -10,7 +10,52 @@ import subprocess
 import threading
 import ctypes
 from ctypes import wintypes
+import mmap
+import json
 from typing import Dict, List, Any, Optional
+
+SHARED_MEM_TAG = "NetGuardian_Telemetry_SharedMem_v1"
+SHARED_MEM_SIZE = 1024
+
+class SharedTelemetryHub:
+    _mmap_obj = None
+
+    @classmethod
+    def get_mmap(cls):
+        if cls._mmap_obj is None:
+            try:
+                cls._mmap_obj = mmap.mmap(-1, SHARED_MEM_SIZE, tagname=SHARED_MEM_TAG)
+            except Exception:
+                pass
+        return cls._mmap_obj
+
+    @classmethod
+    def broadcast_state(cls, state_dict: Dict[str, Any]):
+        mm = cls.get_mmap()
+        if not mm:
+            return
+        try:
+            raw = json.dumps(state_dict).encode("utf-8")
+            if len(raw) < SHARED_MEM_SIZE:
+                raw = raw.ljust(SHARED_MEM_SIZE, b" ")
+                mm.seek(0)
+                mm.write(raw)
+        except Exception:
+            pass
+
+    @classmethod
+    def read_state(cls) -> Optional[Dict[str, Any]]:
+        mm = cls.get_mmap()
+        if not mm:
+            return None
+        try:
+            mm.seek(0)
+            data = mm.read(SHARED_MEM_SIZE).decode("utf-8").strip()
+            if data and data.startswith("{") and data.endswith("}"):
+                return json.loads(data)
+        except Exception:
+            pass
+        return None
 
 iphlpapi = ctypes.WinDLL("iphlpapi.dll")
 
@@ -240,7 +285,17 @@ class NetworkTelemetry:
             self._last_out = cur_out
             self._last_time = now
 
-            return self._format_bandwidth_state()
+            state = self._format_bandwidth_state()
+            SharedTelemetryHub.broadcast_state({
+                "download_bps": state["download_bps"],
+                "upload_bps": state["upload_bps"],
+                "download_formatted": state["download_formatted"],
+                "upload_formatted": state["upload_formatted"],
+                "hop1_ms": self.hop1_ms,
+                "total_rtt_ms": self.hop4_ms,
+                "time": time.time()
+            })
+            return state
 
     def _format_bandwidth_state(self) -> Dict[str, Any]:
         return {

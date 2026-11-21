@@ -22,6 +22,10 @@ class NetGuardianBridge:
     def __init__(self):
         self.telemetry = NetworkTelemetry()
         self._pill_process: Optional[subprocess.Popen] = None
+        self._window = None
+
+    def set_window(self, window):
+        self._window = window
 
     def get_realtime_data(self) -> Dict[str, Any]:
         """Provides real hardware bandwidth, hop pings, Wi-Fi stats, and airtime alert."""
@@ -71,31 +75,24 @@ class NetGuardianBridge:
         return True
 
     def launch_floating_pill(self) -> Dict[str, Any]:
-        """Toggles the floating desktop pill HUD."""
-        if self._pill_process and self._pill_process.poll() is None:
-            self._pill_process.terminate()
-            self._pill_process = None
-            return {"active": False, "message": "Floating speed pill closed."}
+        """Launches the desktop floating pill HUD and minimizes dashboard."""
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        if getattr(sys, "frozen", False):
+            subprocess.Popen([sys.executable, "--pill"], startupinfo=startupinfo, creationflags=subprocess.CREATE_NO_WINDOW)
         else:
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = subprocess.SW_HIDE
-            if getattr(sys, "frozen", False):
-                self._pill_process = subprocess.Popen(
-                    [sys.executable, "--pill"],
-                    startupinfo=startupinfo,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-            else:
-                base_dir = os.path.dirname(os.path.abspath(__file__))
-                pill_script = os.path.join(base_dir, "widget", "floating_pill.py")
-                self._pill_process = subprocess.Popen(
-                    [sys.executable, pill_script],
-                    cwd=base_dir,
-                    startupinfo=startupinfo,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-            return {"active": True, "message": "Floating speed pill launched on desktop."}
+            base_dir = os.path.dirname(os.path.abspath(__file__))
+            pill_script = os.path.join(base_dir, "widget", "floating_pill.py")
+            subprocess.Popen([sys.executable, pill_script], cwd=base_dir, startupinfo=startupinfo, creationflags=subprocess.CREATE_NO_WINDOW)
+
+        if self._window:
+            try:
+                self._window.minimize()
+            except Exception:
+                pass
+
+        return {"active": True, "message": "Floating speed pill active on desktop. Dashboard minimized."}
 
     def tag_device(self, ip: str, name: str, model: str, dev_type: str = "phone") -> Dict[str, Any]:
         """Saves a personalized name and model for a connected device in config.json."""
@@ -137,6 +134,7 @@ def main():
         min_size=(880, 560),
         background_color="#080c14"
     )
+    api.set_window(window)
 
     try:
         webview.start(debug=False)

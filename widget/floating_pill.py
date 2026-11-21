@@ -2,11 +2,20 @@
 NetGuardian Floating Desktop Speed Pill (Mini HUD)
 Lightweight, frameless, translucent, draggable pill widget for Windows.
 Displays live hardware throughput and latency ping directly on the desktop.
+
+Features:
+- Single-Instance Guard (Win32 Mutex): Exactly 1 pill allowed to exist.
+- Shared Telemetry Hub: Reads the exact same microsecond byte buffer as the main dashboard.
+- Smart Auto-Docking: Automatically hides when the main NetGuardian window is open,
+  and reappears on the desktop when the dashboard is minimized or closed.
 """
 
 import sys
 import os
+import time
 import subprocess
+import ctypes
+from ctypes import wintypes
 import tkinter as tk
 from tkinter import font as tkfont
 from typing import Optional
@@ -15,10 +24,20 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.config import load_config, save_config
-from core.network_telemetry import NetworkTelemetry
+from core.network_telemetry import NetworkTelemetry, SharedTelemetryHub
+
+kernel32 = ctypes.windll.kernel32
+user32 = ctypes.windll.user32
+ERROR_ALREADY_EXISTS = 183
 
 class SpeedPillWidget:
     def __init__(self, root: Optional[tk.Tk] = None):
+        # 1. Enforce Win32 Singleton Mutex (Zero Duplicate Pills)
+        self._mutex = kernel32.CreateMutexW(None, True, "NetGuardian_SpeedPill_Singleton_Mutex")
+        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            print("[NetGuardian] Speed pill instance is already running.")
+            sys.exit(0)
+
         if root is None:
             self.root = tk.Tk()
             self._own_root = True
@@ -31,6 +50,7 @@ class SpeedPillWidget:
 
         self._drag_x = 0
         self._drag_y = 0
+        self._is_hidden = False
 
         self._init_window()
         self._build_ui()
@@ -38,7 +58,7 @@ class SpeedPillWidget:
         self._schedule_poll()
 
     def _init_window(self):
-        self.root.title("NetGuardian Pill")
+        self.root.title("NetGuardian Speed Pill")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", self.config.get("widget", {}).get("opacity", 0.92))
@@ -119,6 +139,14 @@ class SpeedPillWidget:
             self.menu.grab_release()
 
     def _launch_dashboard(self):
+        # Check if already running; if so, un-minimize it
+        hwnd = user32.FindWindowW(None, "NetGuardian - Real-Time Internet, Router & Wi-Fi Command Center")
+        if hwnd != 0:
+            # SW_RESTORE = 9, SW_SHOW = 5
+            user32.ShowWindow(hwnd, 9)
+            user32.SetForegroundWindow(hwnd)
+            return
+
         startupinfo = subprocess.STARTUPINFO()
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startupinfo.wShowWindow = subprocess.SW_HIDE
@@ -148,16 +176,39 @@ class SpeedPillWidget:
 
     def _schedule_poll(self):
         self._update_display()
-        self.root.after(850, self._schedule_poll)
+        self.root.after(750, self._schedule_poll)
 
     def _update_display(self):
         try:
-            bw = self.telemetry.poll_bandwidth()
-            self.dl_text.config(text=bw["download_formatted"])
-            self.ul_text.config(text=bw["upload_formatted"])
+            # 1. Smart Auto-Docking: Hide pill if main NetGuardian dashboard is open & visible
+            hwnd = user32.FindWindowW(None, "NetGuardian - Real-Time Internet, Router & Wi-Fi Command Center")
+            if hwnd != 0 and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+                if not self._is_hidden:
+                    self.root.withdraw()
+                    self._is_hidden = True
+                return
+            else:
+                if self._is_hidden:
+                    self.root.deiconify()
+                    self._is_hidden = False
 
-            stages = self.telemetry.get_relay_stages()
-            ping = stages.get("total_rtt_ms") or stages["hop1"]["ms"]
+            # 2. Synchronized Telemetry: Prefer reading master RAM buffer for 100% speed match
+            shared = SharedTelemetryHub.read_state()
+            now = time.time()
+            if shared and (now - shared.get("time", 0)) < 2.5:
+                dl_fmt = shared.get("download_formatted", "0.0 KB/s")
+                ul_fmt = shared.get("upload_formatted", "0.0 KB/s")
+                ping = shared.get("total_rtt_ms") or shared.get("hop1_ms")
+            else:
+                # Master app is not actively broadcasting; measure directly
+                bw = self.telemetry.poll_bandwidth()
+                dl_fmt = bw["download_formatted"]
+                ul_fmt = bw["upload_formatted"]
+                stages = self.telemetry.get_relay_stages()
+                ping = stages.get("total_rtt_ms") or stages["hop1"]["ms"]
+
+            self.dl_text.config(text=dl_fmt)
+            self.ul_text.config(text=ul_fmt)
 
             if ping is not None:
                 self.ping_text.config(text=f"{int(ping)}ms")
@@ -179,6 +230,8 @@ class SpeedPillWidget:
 
     def close(self):
         self.telemetry.stop()
+        if self._mutex:
+            kernel32.CloseHandle(self._mutex)
         self.root.destroy()
         if self._own_root:
             sys.exit(0)
