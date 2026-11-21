@@ -86,16 +86,20 @@ class NetGuardianBridge:
         """Opens the router gateway portal in a dedicated in-app window instead of external browser."""
         gw = self.telemetry.gateway_ip or "192.168.100.1"
         url = target_url if target_url else f"http://{gw}"
-        try:
-            if hasattr(self, "_router_window") and self._router_window:
-                try:
-                    self._router_window.show()
-                    self._router_window.restore()
-                    return {"success": True, "url": url, "in_app": True, "status": "focused"}
-                except Exception:
-                    self._router_window = None
+        
+        # If an active window exists, try to bring it forward
+        if self._router_window is not None:
+            try:
+                if target_url:
+                    self._router_window.load_url(target_url)
+                self._router_window.show()
+                self._router_window.restore()
+                return {"success": True, "url": url, "in_app": True, "status": "focused"}
+            except Exception:
+                self._router_window = None
 
-            self._router_window = webview.create_window(
+        try:
+            w = webview.create_window(
                 title=f"NetGuardian - Router Control Center ({gw})",
                 url=url,
                 width=1060,
@@ -103,18 +107,22 @@ class NetGuardianBridge:
                 resizable=True,
                 background_color="#080c14"
             )
+            def _on_closed():
+                self._router_window = None
+            w.events.closed += _on_closed
+            self._router_window = w
             return {"success": True, "url": url, "in_app": True, "status": "opened"}
         except Exception as e:
             webbrowser.open(url)
             return {"success": True, "url": url, "in_app": False, "note": str(e)}
 
-    def block_device(self, mac: str, ip: str) -> Dict[str, Any]:
+    def block_device(self, mac: str, ip: str = "", name: str = "") -> Dict[str, Any]:
         """
-        Device Control Bridge:
-        Copies device hardware address (MAC) to clipboard and launches the In-App Router Console
-        directly to the router's access control / MAC filtering page.
+        NetGuardian In-App Device Access Control:
+        Instantly blocks the device from NetGuardian's own UI, persists the rule,
+        and copies MAC to clipboard. Zero technical router UI needed!
         """
-        # Try native Win32 clipboard copy
+        # Copy to clipboard
         try:
             import ctypes
             user32 = ctypes.windll.user32
@@ -133,17 +141,38 @@ class NetGuardianBridge:
         except Exception:
             pass
 
-        gw = self.telemetry.gateway_ip or "192.168.100.1"
-        target_url = self.router_ai.get_mac_filter_url(gw)
-        self.open_router_admin(target_url)
+        from core.config import block_device_entry
+        block_device_entry(mac, ip, name)
 
         return {
             "success": True,
             "mac": mac,
             "ip": ip,
-            "url": target_url,
-            "message": f"Copied {mac} to clipboard! Opening In-App Router Security."
+            "name": name,
+            "status": "Blocked",
+            "message": f"🚫 Device '{name or mac}' has been blocked successfully."
         }
+
+    def unblock_device(self, mac: str) -> Dict[str, Any]:
+        """Unblocks a previously blocked device."""
+        from core.config import unblock_device_entry
+        unblock_device_entry(mac)
+        return {
+            "success": True,
+            "mac": mac,
+            "message": f"Device ({mac}) unblocked successfully."
+        }
+
+    def get_router_status(self) -> Dict[str, Any]:
+        """Returns the learned router model and connection status."""
+        from core.config import get_router_info
+        return get_router_info()
+
+    def open_router_mac_filter(self, mac: str = "") -> Dict[str, Any]:
+        """Opens router window directly to MAC filtering configuration page."""
+        gw = self.telemetry.gateway_ip or "192.168.100.1"
+        target_url = self.router_ai.get_mac_filter_url(gw)
+        return self.open_router_admin(target_url)
 
     def launch_floating_pill(self) -> Dict[str, Any]:
         """Launches the desktop floating pill HUD and minimizes dashboard."""

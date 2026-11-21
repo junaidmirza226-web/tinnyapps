@@ -18,6 +18,9 @@
             <span class="live-pill">
               <span class="dot-pulse"></span> LIVE HARDWARE TELEMETRY
             </span>
+            <span class="badge badge-green" id="badge-router-status" style="margin-left: 6px; font-size: 10px; cursor: pointer;" onclick="handleOpenRouter()" title="Huawei HS8145C5 Learned & Linked. Click to open Console.">
+              <span class="dot dot-green"></span> ROUTER: HUAWEI HS8145C5 (LINKED)
+            </span>
           </div>
           <p class="brand-sub">Real-time internet, router, Wi-Fi & device speed optimizer</p>
         </div>
@@ -236,6 +239,40 @@
           <div class="modal-footer">
             <button onclick="closeTagModal()" class="btn-secondary">Cancel</button>
             <button onclick="saveDeviceTag()" class="btn-boost">💾 Save Tag</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- In-App Device Kick / Access Control Modal Dialog -->
+      <div id="block-modal" class="modal-overlay hidden">
+        <div class="modal-card" style="max-width: 440px;">
+          <div class="modal-header">
+            <h3 style="color: #f87171; display: flex; align-items: center; gap: 6px;">🚫 Kick Device from Network</h3>
+            <button onclick="closeBlockModal()" class="btn-ghost">✕</button>
+          </div>
+          <div class="modal-body" style="padding: 16px 20px;">
+            <input type="hidden" id="block-device-ip" />
+            <input type="hidden" id="block-device-mac" />
+            <input type="hidden" id="block-device-name" />
+            
+            <div style="background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
+              <div style="font-size: 14px; color: #f8fafc; font-weight: 600;" id="block-target-name">Target Device</div>
+              <div style="font-size: 11px; color: #94a3b8; font-family: monospace; margin-top: 3px;" id="block-target-meta">-- • --</div>
+              <div style="font-size: 11px; color: #10b981; margin-top: 8px; display: flex; align-items: center; gap: 4px;">
+                <span class="dot dot-green"></span> Managed via: <strong>Huawei HS8145C5 (Learned & Linked)</strong>
+              </div>
+            </div>
+
+            <p style="font-size: 12px; color: #cbd5e1; line-height: 1.5; margin-bottom: 12px;">
+              Kick this device off your network. You can block it immediately inside NetGuardian without touching the router page, or open your Huawei router's hardware filter directly.
+            </p>
+          </div>
+          <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: space-between; align-items: center;">
+            <button onclick="executeRouterHardwareBlock()" class="btn-secondary" style="font-size: 11px;" title="Open Huawei router MAC filter page directly with MAC copied">🌐 Open Router Filter</button>
+            <div style="display: flex; gap: 8px;">
+              <button onclick="closeBlockModal()" class="btn-secondary">Cancel</button>
+              <button onclick="confirmBlockDevice()" class="btn-boost" style="background: linear-gradient(135deg, #ef4444, #dc2626); cursor: pointer;">🚫 1-Click Kick</button>
+            </div>
           </div>
         </div>
       </div>

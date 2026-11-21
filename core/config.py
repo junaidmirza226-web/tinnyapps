@@ -48,7 +48,17 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "model": "Smartphone (Android / Vivo)",
             "type": "phone"
         }
-    }
+    },
+    "router_info": {
+        "model": "Huawei HS8145C5 (EchoLife ONT)",
+        "vendor": "Huawei Technologies",
+        "gateway_ip": "192.168.100.1",
+        "status": "Linked",
+        "learned": True,
+        "mac_filter_url": "http://192.168.100.1/html/bbsp/security/macfilter.asp",
+        "wlan_mac_filter_url": "http://192.168.100.1/html/bbsp/wlan/wlanmacfilter.asp"
+    },
+    "blocked_devices": {}
 }
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json")
@@ -87,3 +97,47 @@ def tag_device(ip: str, name: str, model: str, dev_type: str = "phone") -> bool:
         "type": dev_type
     }
     return save_config(cfg)
+
+def get_router_info() -> Dict[str, Any]:
+    cfg = load_config()
+    return cfg.get("router_info", {
+        "model": "Huawei HS8145C5 (EchoLife ONT)",
+        "vendor": "Huawei Technologies",
+        "gateway_ip": "192.168.100.1",
+        "status": "Linked",
+        "learned": True,
+        "mac_filter_url": "http://192.168.100.1/html/bbsp/security/macfilter.asp"
+    })
+
+def set_router_info(info: Dict[str, Any]) -> bool:
+    cfg = load_config()
+    cfg["router_info"] = info
+    return save_config(cfg)
+
+def get_blocked_devices() -> Dict[str, Any]:
+    cfg = load_config()
+    return cfg.get("blocked_devices", {})
+
+def block_device_entry(mac: str, ip: str = "", name: str = "") -> bool:
+    cfg = load_config()
+    if "blocked_devices" not in cfg:
+        cfg["blocked_devices"] = {}
+    cfg["blocked_devices"][mac.lower()] = {
+        "ip": ip,
+        "name": name,
+        "status": "Blocked"
+    }
+    return save_config(cfg)
+
+def unblock_device_entry(mac: str) -> bool:
+    cfg = load_config()
+    if "blocked_devices" in cfg and mac.lower() in cfg["blocked_devices"]:
+        del cfg["blocked_devices"][mac.lower()]
+        return save_config(cfg)
+    return True
+
+def is_device_blocked(mac: str) -> bool:
+    if not mac:
+        return False
+    blocked = get_blocked_devices()
+    return mac.lower() in blocked

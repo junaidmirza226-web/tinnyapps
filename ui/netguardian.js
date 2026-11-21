@@ -23,7 +23,20 @@ function initNetGuardian() {
   setupEventListeners();
   loadInitialDevices();
   startRealtimeLoop();
+  checkRouterStatus();
   setTimeout(() => handleCheckUpdates(false), 2500);
+}
+
+async function checkRouterStatus() {
+  if (!window.pywebview?.api) return;
+  try {
+    const r = await window.pywebview.api.get_router_status();
+    const badge = document.getElementById("badge-router-status");
+    if (r && badge && r.learned) {
+      badge.innerHTML = `<span class="dot dot-green"></span> ROUTER: ${escapeHtml(r.model.toUpperCase())} (LINKED)`;
+      badge.title = `${r.model} Learned & Linked. Click to open Console.`;
+    }
+  } catch (e) {}
 }
 
 function setupEventListeners() {
@@ -295,8 +308,13 @@ async function loadInitialDevices(sweepNow = false) {
         </div>
         <div class="device-right-actions">
           <span class="device-tag ${tagClass}">${tagText}</span>
+          ${d.is_blocked ? `<span class="device-tag tag-blocked" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239,68,68,0.4);">BLOCKED</span>` : ""}
           ${showTagBtn ? `<button class="btn-tag-device" onclick="openTagModal('${escapeHtml(d.ip)}', '${escapeHtml(d.name || "")}', '${escapeHtml(d.model || "")}', '${escapeHtml(d.mac || "")}')">✏️ Tag Model</button>` : ""}
-          ${(!d.is_self && !d.is_gateway && d.mac && d.mac !== "--") ? `<button class="btn-kick-device" onclick="kickDevice('${escapeHtml(d.ip)}', '${escapeHtml(d.mac)}', '${escapeHtml(d.name || "Device")}')" title="Block this device from your Wi-Fi">🚫 Block</button>` : ""}
+          ${(!d.is_self && !d.is_gateway && d.mac && d.mac !== "--") ? 
+            (d.is_blocked ? 
+              `<button class="btn-tag-device" onclick="unblockDevice('${escapeHtml(d.mac)}')" style="color: #10b981; border-color: rgba(16, 185, 129, 0.4);" title="Unblock this device">♻️ Unblock</button>` :
+              `<button class="btn-kick-device" onclick="openBlockModal('${escapeHtml(d.ip)}', '${escapeHtml(d.mac)}', '${escapeHtml(d.name || "Device")}')" title="Block this device from your Wi-Fi">🚫 Block</button>`)
+            : ""}
         </div>
       `;
       container.appendChild(row);
@@ -344,24 +362,67 @@ window.saveDeviceTag = async function() {
   }
 };
 
-window.kickDevice = async function(ip, mac, name) {
+window.openBlockModal = function(ip, mac, name) {
+  document.getElementById("block-device-ip").value = ip;
+  document.getElementById("block-device-mac").value = mac;
+  document.getElementById("block-device-name").value = name;
+  document.getElementById("block-target-name").innerText = name || "Connected Device";
+  document.getElementById("block-target-meta").innerText = `${mac} • ${ip}`;
+  document.getElementById("block-modal")?.classList.remove("hidden");
+};
+
+window.closeBlockModal = function() {
+  document.getElementById("block-modal")?.classList.add("hidden");
+};
+
+window.confirmBlockDevice = async function() {
+  const ip = document.getElementById("block-device-ip").value;
+  const mac = document.getElementById("block-device-mac").value;
+  const name = document.getElementById("block-device-name").value;
+
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(mac);
     }
   } catch (e) {}
 
-  showFeedback(`📋 Copied MAC (${mac}) to clipboard! Opening In-App Router Console to Block List...`);
+  closeBlockModal();
 
   if (window.pywebview?.api) {
     try {
-      const res = await window.pywebview.api.block_device(mac, ip);
-      if (res && res.message) {
-        showFeedback(res.message);
-      }
+      const res = await window.pywebview.api.block_device(mac, ip, name);
+      showFeedback(res.message || `🚫 Device (${mac}) blocked.`);
+      loadInitialDevices();
     } catch (err) {
-      console.error("Block device error:", err);
+      console.error("Block error:", err);
+      showFeedback("Error blocking device.");
     }
+  }
+};
+
+window.unblockDevice = async function(mac) {
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.unblock_device(mac);
+      showFeedback(res.message || `Device (${mac}) unblocked.`);
+      loadInitialDevices();
+    } catch (err) {
+      console.error("Unblock error:", err);
+    }
+  }
+};
+
+window.executeRouterHardwareBlock = async function() {
+  const mac = document.getElementById("block-device-mac").value;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(mac);
+    }
+  } catch (e) {}
+  closeBlockModal();
+  showFeedback(`📋 Copied MAC (${mac})! Opening Huawei Router MAC Filter page...`);
+  if (window.pywebview?.api) {
+    await window.pywebview.api.open_router_mac_filter(mac);
   }
 };
 

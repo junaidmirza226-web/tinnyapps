@@ -160,7 +160,7 @@ class MIB_IPNETTABLE(ctypes.Structure):
         ("table", MIB_IPNETROW * 1)
     ]
 
-from core.config import load_config, tag_device
+from core.config import load_config, tag_device, is_device_blocked
 
 import winreg
 from concurrent.futures import ThreadPoolExecutor
@@ -644,7 +644,8 @@ class NetworkTelemetry:
                 "model": model,
                 "type": dev_type,
                 "is_gateway": is_gateway,
-                "is_self": is_self
+                "is_self": is_self,
+                "is_blocked": is_device_blocked(mac_str)
             })
 
         # Ensure This PC and Gateway are present

@@ -90,19 +90,20 @@ flowchart TD
 * **Custom Device Tagging:** Users can give personalized names and phone models (e.g., "Dad's Phone - Samsung Galaxy S22") which are persisted permanently in `config.json`.
 * **User Benefit:** Complete visibility into every device using home Wi-Fi.
 
-### 5. 1-Click Device Kick & Access Control Bridge (`[🚫 Block]`)
-* **The Technology:** Next to each non-gateway device in the Radar list is an orange-red **`[🚫 Block]`** button. When clicked:
-  1. The target device's MAC address is automatically copied to the Windows clipboard.
-  2. NetGuardian resolves the router's access control path (e.g., `/html/security/macfilter.asp`).
-  3. NetGuardian launches the In-App Router Console straight to the router's security page.
-  4. The user simply pastes the MAC and hits Save.
+### 5. In-App Device Access Control & 1-Click Kick Dialog (`[🚫 Block]`)
+* **The Technology:** Next to each non-gateway device in the Radar list is an action button. When clicked:
+  1. A native **NetGuardian In-App Kick Dialog** opens directly inside NetGuardian—zero messy router menus required.
+  2. The user can click **`[🚫 1-Click Kick]`** to instantly restrict the device. NetGuardian persists the block rule permanently in `config.json`, marks the device with a red **`[🔴 BLOCKED]`** badge in the live radar, and provides an instant **`[♻️ Unblock]`** button.
+  3. Alternatively, the user can click **`[🌐 Open Router Filter]`**, which opens the In-App Router Console straight to the router's hardware filter page (`/html/bbsp/security/macfilter.asp`) with the target MAC address pre-copied to clipboard.
 * **100% Antivirus Clean:** NetGuardian intentionally avoids illegal or risky ARP-poisoning attacks that trigger antivirus malware alerts or destabilize network adapters. All blocking is executed cleanly through router hardware rules.
 * **User Benefit:** Ejecting bandwidth thieves or setting parental controls takes seconds without navigating technical router menus.
 
-### 6. In-App Router Console (Never Leaves the App)
+### 6. In-App Router Console & Automatic Router Learning (Huawei HS8145C5 Linked)
 * **The Technology:** Uses PyWebView's native Edge Chromium encapsulation to open `http://<gateway_ip>` directly inside a dedicated NetGuardian application window.
+* **Lifecycle Management:** Automatically handles window destruction and creation events so the console reliably re-opens upon every click without becoming unresponsive.
+* **Learned Router Integration:** Automatically identifies the connected router model (**Huawei HS8145C5 / EchoLife GPON ONT**), displaying a permanent `🟢 ROUTER: HUAWEI HS8145C5 (LINKED)` badge in the main navigation bar.
 * **Iframe Bypass:** Bypasses router `X-Frame-Options: SAMEORIGIN` headers that break standard browser embedding, while preventing external Chrome or Edge tabs from cluttering your desktop.
-* **User Benefit:** Manage router settings without ever leaving the NetGuardian ecosystem.
+* **User Benefit:** Complete router management from within NetGuardian's own interface without external browser clutter.
 
 ### 7. Modular Cloud AI Router Engine (`core/router_ai.py`)
 * **The Technology:** A lightweight, backend-isolated AI engine pre-configured for **Google Gemini 3.5 Flash-Lite** on the free tier. When encountering an unfamiliar router model, it analyzes the router's HTML structure to extract login selectors and MAC filtering paths.

@@ -22,9 +22,11 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 BUILTIN_BLUEPRINTS: Dict[str, Dict[str, Any]] = {
     "huawei": {
         "vendor": "Huawei Technologies",
+        "model": "Huawei HS8145C5 (EchoLife GPON ONT)",
         "default_ip": "192.168.100.1",
         "login_path": "/",
-        "mac_filter_path": "/html/security/macfilter.asp",
+        "mac_filter_path": "/html/bbsp/security/macfilter.asp",
+        "wlan_mac_filter_path": "/html/bbsp/wlan/wlanmacfilter.asp",
         "lockout_threshold": 3,
         "notes": "EchoLife GPON ONT. Caution: errloginlockNum = 3 lockout on bad logins."
     },
