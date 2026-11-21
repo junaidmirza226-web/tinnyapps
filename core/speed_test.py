@@ -90,26 +90,41 @@ class SpeedTestEngine:
             self._update_progress("download", 65, f"Download: {final_dl_mbps} Mbps", callback=progress_callback)
             time.sleep(0.3)
 
-            # --- PHASE 3: UPLOAD TEST (2MB Payload) ---
+            # --- PHASE 3: STREAMING MULTI-CHUNK UPLOAD (Smooth Live Ticker) ---
             self._update_progress("upload", 70, "Testing upload speed...", callback=progress_callback)
             url_ul = "https://speed.cloudflare.com/__up"
-            payload = b"N" * (2 * 1024 * 1024)
-            req_ul = urllib.request.Request(
-                url_ul,
-                data=payload,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                    "Content-Type": "application/octet-stream"
-                },
-                method="POST"
-            )
+            chunk_size = 768 * 1024  # 768 KB per segment
+            chunk_payload = b"N" * chunk_size
+            num_chunks = 4  # Total ~3 MB payload across 4 ticks
+            total_ul_bytes = 0
 
             t_start_ul = time.perf_counter()
-            with urllib.request.urlopen(req_ul, timeout=12) as resp:
-                resp.read()
+
+            for chunk_idx in range(num_chunks):
+                req_ul = urllib.request.Request(
+                    url_ul,
+                    data=chunk_payload,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                        "Content-Type": "application/octet-stream"
+                    },
+                    method="POST"
+                )
+                try:
+                    with urllib.request.urlopen(req_ul, timeout=8) as resp:
+                        resp.read()
+                    total_ul_bytes += chunk_size
+                    now_ul = time.perf_counter()
+                    dt_segment = max(0.05, now_ul - t_start_ul)
+                    cur_ul_mbps = round((total_ul_bytes * 8.0) / (dt_segment * 1024 * 1024), 2)
+                    pct_ul = 70 + int(((chunk_idx + 1) / num_chunks) * 25)
+                    self._progress["current_ul_mbps"] = cur_ul_mbps
+                    self._update_progress("upload", min(95, pct_ul), f"Uploading: {cur_ul_mbps} Mbps", callback=progress_callback)
+                except Exception:
+                    break
 
             dt_ul = max(0.1, time.perf_counter() - t_start_ul)
-            final_ul_mbps = round((len(payload) * 8.0) / (dt_ul * 1024 * 1024), 2)
+            final_ul_mbps = round((total_ul_bytes * 8.0) / (dt_ul * 1024 * 1024), 2) if total_ul_bytes > 0 else 0.0
             self._progress["final_ul_mbps"] = final_ul_mbps
             self._progress["current_ul_mbps"] = final_ul_mbps
             self._update_progress("upload", 95, f"Upload: {final_ul_mbps} Mbps", callback=progress_callback)

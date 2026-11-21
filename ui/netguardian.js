@@ -216,7 +216,7 @@ function updateWifiUI(wifi) {
     rxText.innerText = `${wifi.rx_mbps} Mbps`;
     txText.innerText = `${wifi.tx_mbps} Mbps`;
     bssidText.innerText = wifi.bssid || "Auto";
-    ceilingVal.innerText = wifi.calculated_ceiling_mbytes || "-- MB/s";
+    ceilingVal.innerHTML = `<span class="text-green font-bold">${wifi.calculated_ceiling_mbps || 0} Mbps</span> <span style="font-size: 11px; color: #94a3b8; font-weight: normal;">(${wifi.calculated_ceiling_mbytes || "0 MB/s"})</span>`;
   } else {
     ssidBadge.innerText = "Disconnected";
     sigText.innerText = "No Wi-Fi";
@@ -284,15 +284,15 @@ async function loadInitialDevices(sweepNow = false) {
       } else if (d.is_gateway) {
         icon = "🌐";
         tagClass = "tag-gateway";
-        tagText = "Gateway";
-      } else if (d.type === "phone") {
+        tagText = "Main Gateway";
+      } else if (d.is_tagged) {
+        icon = d.type === "router" ? "📡" : "📱";
+        tagClass = "tag-family";
+        tagText = "🟢 Family Device";
+      } else {
         icon = "📱";
-        tagClass = "tag-phone";
-        tagText = "Phone";
-      } else if (d.type === "router") {
-        icon = "📡";
-        tagClass = "tag-gateway";
-        tagText = "Router";
+        tagClass = "tag-unknown";
+        tagText = "🟡 Untagged / New";
       }
 
       const showTagBtn = !d.is_self;
@@ -309,7 +309,7 @@ async function loadInitialDevices(sweepNow = false) {
         <div class="device-right-actions">
           <span class="device-tag ${tagClass}">${tagText}</span>
           ${d.is_blocked ? `<span class="device-tag tag-blocked" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239,68,68,0.4);">BLOCKED</span>` : ""}
-          ${showTagBtn ? `<button class="btn-tag-device" onclick="openTagModal('${escapeHtml(d.ip)}', '${escapeHtml(d.name || "")}', '${escapeHtml(d.model || "")}', '${escapeHtml(d.mac || "")}')">✏️ Tag Model</button>` : ""}
+          ${showTagBtn ? `<button class="btn-tag-device" onclick="openTagModal('${escapeHtml(d.ip)}', '${escapeHtml(d.name || "")}', '${escapeHtml(d.model || "")}', '${escapeHtml(d.mac || "")}')">${d.is_tagged ? "✏️ Tag Model" : "🏷️ Tag Family"}</button>` : ""}
           ${(!d.is_self && !d.is_gateway && d.mac && d.mac !== "--") ? 
             (d.is_blocked ? 
               `<button class="btn-tag-device" onclick="unblockDevice('${escapeHtml(d.mac)}')" style="color: #10b981; border-color: rgba(16, 185, 129, 0.4);" title="Unblock this device">♻️ Unblock</button>` :
@@ -401,13 +401,17 @@ window.confirmBlockDevice = async function() {
 };
 
 window.unblockDevice = async function(mac) {
+  showFeedback(`Unblocking device (${mac})...`);
   if (window.pywebview?.api) {
     try {
       const res = await window.pywebview.api.unblock_device(mac);
-      showFeedback(res.message || `Device (${mac}) unblocked.`);
-      loadInitialDevices();
+      showFeedback(`✅ Device (${mac}) unblocked! (Note: If also blocked in your Huawei router hardware, remember to remove it in Router Filter).`);
+      await loadInitialDevices();
     } catch (err) {
       console.error("Unblock error:", err);
+    }
+  }
+};
     }
   }
 };

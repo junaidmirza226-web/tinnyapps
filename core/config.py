@@ -61,7 +61,18 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "blocked_devices": {}
 }
 
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json")
+def get_config_path() -> str:
+    appdata = os.environ.get("LOCALAPPDATA")
+    if appdata:
+        cfg_dir = os.path.join(appdata, "NetGuardian")
+        try:
+            os.makedirs(cfg_dir, exist_ok=True)
+            return os.path.join(cfg_dir, "config.json")
+        except Exception:
+            pass
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json")
+
+CONFIG_PATH = get_config_path()
 
 def load_config() -> Dict[str, Any]:
     if os.path.exists(CONFIG_PATH):
@@ -70,10 +81,7 @@ def load_config() -> Dict[str, Any]:
                 data = json.load(f)
                 merged = DEFAULT_CONFIG.copy()
                 for k, v in data.items():
-                    if isinstance(v, dict) and k in merged and isinstance(merged[k], dict):
-                        merged[k] = {**merged[k], **v}
-                    else:
-                        merged[k] = v
+                    merged[k] = v
                 return merged
         except Exception:
             pass
@@ -131,13 +139,17 @@ def block_device_entry(mac: str, ip: str = "", name: str = "") -> bool:
 
 def unblock_device_entry(mac: str) -> bool:
     cfg = load_config()
-    if "blocked_devices" in cfg and mac.lower() in cfg["blocked_devices"]:
-        del cfg["blocked_devices"][mac.lower()]
-        return save_config(cfg)
-    return True
+    clean = mac.strip().lower().replace("-", ":")
+    blocked = cfg.get("blocked_devices", {})
+    keys_to_remove = [k for k in blocked if k.strip().lower().replace("-", ":") == clean]
+    for k in keys_to_remove:
+        del blocked[k]
+    cfg["blocked_devices"] = blocked
+    return save_config(cfg)
 
 def is_device_blocked(mac: str) -> bool:
     if not mac:
         return False
     blocked = get_blocked_devices()
-    return mac.lower() in blocked
+    clean = mac.strip().lower().replace("-", ":")
+    return any(k.strip().lower().replace("-", ":") == clean for k in blocked.keys())

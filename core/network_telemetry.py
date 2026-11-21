@@ -637,6 +637,7 @@ class NetworkTelemetry:
                     model = "LAN Connected Hardware"
                     dev_type = "device"
 
+            is_tagged = (ip_str in tagged) or (mac_str.lower() in tagged)
             devices.append({
                 "ip": ip_str,
                 "mac": mac_str,
@@ -645,7 +646,8 @@ class NetworkTelemetry:
                 "type": dev_type,
                 "is_gateway": is_gateway,
                 "is_self": is_self,
-                "is_blocked": is_device_blocked(mac_str)
+                "is_blocked": is_device_blocked(mac_str),
+                "is_tagged": is_tagged
             })
 
         # Ensure This PC and Gateway are present
