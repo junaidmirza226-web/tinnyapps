@@ -42,7 +42,7 @@ function setupEventListeners() {
   document.getElementById("btn-dns-bench")?.addEventListener("click", () => handleDnsBenchmark());
   document.getElementById("btn-flush-dns")?.addEventListener("click", () => handleFlushDns());
   document.getElementById("btn-open-router")?.addEventListener("click", () => handleOpenRouter());
-  document.getElementById("btn-refresh-devices")?.addEventListener("click", () => loadInitialDevices());
+  document.getElementById("btn-refresh-devices")?.addEventListener("click", () => loadInitialDevices(true));
 }
 
 function startRealtimeLoop() {
@@ -230,14 +230,20 @@ function updateTrafficWarningUI(alertData) {
   }
 }
 
-async function loadInitialDevices() {
+async function loadInitialDevices(sweepNow = false) {
   const container = document.getElementById("devices-container");
   const badge = document.getElementById("devices-count-badge");
+  const scanBtn = document.getElementById("btn-refresh-devices");
   if (!container || !window.pywebview?.api) return;
 
-  container.innerHTML = `<div class="loading-state">Scanning local subnet for active devices...</div>`;
+  if (sweepNow && scanBtn) {
+    scanBtn.innerText = "⏳ Sweeping...";
+    scanBtn.disabled = true;
+    badge.innerText = "Sweeping Subnet...";
+  }
+
   try {
-    const devices = await window.pywebview.api.scan_devices();
+    const devices = await window.pywebview.api.scan_devices(sweepNow);
     badge.innerText = `${devices.length} Online`;
     container.innerHTML = "";
 
@@ -266,6 +272,10 @@ async function loadInitialDevices() {
         icon = "📱";
         tagClass = "tag-phone";
         tagText = "Phone";
+      } else if (d.type === "router") {
+        icon = "📡";
+        tagClass = "tag-gateway";
+        tagText = "Router";
       }
 
       const showTagBtn = !d.is_self;
@@ -288,6 +298,11 @@ async function loadInitialDevices() {
     });
   } catch (err) {
     console.error("Error loading devices:", err);
+  } finally {
+    if (scanBtn) {
+      scanBtn.innerText = "Scan Now";
+      scanBtn.disabled = false;
+    }
   }
 }
 

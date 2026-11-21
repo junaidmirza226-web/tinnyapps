@@ -41,9 +41,9 @@ class NetGuardianBridge:
             "traffic_alert": alert
         }
 
-    def scan_devices(self) -> List[Dict[str, Any]]:
-        """Scans the local subnet using the Windows kernel ARP table."""
-        return self.telemetry.scan_connected_devices()
+    def scan_devices(self, sweep_now: bool = False) -> List[Dict[str, Any]]:
+        """Scans the local subnet using Windows kernel ARP table and active SendARP sweep."""
+        return self.telemetry.scan_connected_devices(sweep_now=sweep_now)
 
     def benchmark_dns(self) -> List[Dict[str, Any]]:
         """Runs live latency test against major public DNS servers."""
