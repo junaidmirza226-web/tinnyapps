@@ -1,0 +1,386 @@
+/**
+ * NetGuardian Real-Time Controller
+ * Polls native Python bridge every second for live hardware telemetry,
+ * real relay-hop latencies, Wi-Fi link parameters, and connected devices.
+ */
+
+let activeHogApp = null;
+let pollTimer = null;
+
+window.addEventListener("pywebviewready", () => {
+  initNetGuardian();
+});
+
+// Fallback initialization
+document.addEventListener("DOMContentLoaded", () => {
+  setupEventListeners();
+  if (!window.pywebview) {
+    console.log("Waiting for PyWebView API...");
+  }
+});
+
+function initNetGuardian() {
+  setupEventListeners();
+  loadInitialDevices();
+  startRealtimeLoop();
+}
+
+function setupEventListeners() {
+  // 1-Click Speed Boost
+  document.getElementById("btn-master-boost")?.addEventListener("click", () => handleSpeedBoost());
+
+  // Launch Desktop Floating Pill
+  document.getElementById("btn-launch-pill")?.addEventListener("click", () => launchFloatingPill());
+
+  // Airtime Contention Warning Buttons
+  document.getElementById("btn-pause-hog")?.addEventListener("click", () => handleTerminateHog());
+  document.getElementById("btn-dismiss-warning")?.addEventListener("click", () => {
+    document.getElementById("traffic-warning-box")?.classList.add("hidden");
+  });
+
+  // Action Buttons
+  document.getElementById("btn-dns-bench")?.addEventListener("click", () => handleDnsBenchmark());
+  document.getElementById("btn-flush-dns")?.addEventListener("click", () => handleFlushDns());
+  document.getElementById("btn-open-router")?.addEventListener("click", () => handleOpenRouter());
+  document.getElementById("btn-refresh-devices")?.addEventListener("click", () => loadInitialDevices());
+}
+
+function startRealtimeLoop() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollRealtimeData();
+  pollTimer = setInterval(pollRealtimeData, 1000);
+}
+
+async function pollRealtimeData() {
+  if (!window.pywebview?.api) return;
+  try {
+    const data = await window.pywebview.api.get_realtime_data();
+    updateBandwidthUI(data.bandwidth);
+    updateRelayStagesUI(data.relay_stages);
+    updateWifiUI(data.wifi);
+    updateTrafficWarningUI(data.traffic_alert);
+  } catch (err) {
+    console.error("Poll telemetry error:", err);
+  }
+}
+
+function updateBandwidthUI(bw) {
+  if (!bw) return;
+  document.getElementById("live-dl-text").innerText = bw.download_formatted || "0.0 KB/s";
+  document.getElementById("live-ul-text").innerText = bw.upload_formatted || "0.0 KB/s";
+}
+
+function updateRelayStagesUI(stages) {
+  if (!stages) return;
+
+  // Hop 1: Laptop to Router Gateway
+  const h1 = stages.hop1;
+  const h1MsEl = document.getElementById("hop1-ms");
+  const h1DotEl = document.getElementById("hop1-dot");
+  const h1Box = document.getElementById("hop1-box");
+  const h1Target = document.getElementById("hop1-target");
+
+  if (h1Target) h1Target.innerText = h1.target || "Gateway";
+
+  if (h1.ms !== null) {
+    h1MsEl.innerText = `${h1.ms} ms`;
+    applyHopHealth(h1.ms, 25, 60, h1MsEl, h1DotEl, h1Box);
+  } else {
+    h1MsEl.innerText = "Offline";
+    setHopError(h1MsEl, h1DotEl, h1Box);
+  }
+
+  // Hop 2: Router to ONT Bridge
+  const h2 = stages.hop2;
+  const h2MsEl = document.getElementById("hop2-ms");
+  const h2DotEl = document.getElementById("hop2-dot");
+  const h2Box = document.getElementById("hop2-box");
+  if (h2.ms !== null) {
+    h2MsEl.innerText = `${h2.ms} ms`;
+    applyHopHealth(h2.ms, 20, 50, h2MsEl, h2DotEl, h2Box);
+  } else {
+    h2MsEl.innerText = "Direct";
+    h2MsEl.className = "hop-ms text-green";
+    h2DotEl.className = "dot dot-green";
+    h2Box.className = "hop-box";
+  }
+
+  // Hop 3: Regional ISP Fiber Hub
+  const h3 = stages.hop3;
+  const h3MsEl = document.getElementById("hop3-ms");
+  const h3DotEl = document.getElementById("hop3-dot");
+  const h3Box = document.getElementById("hop3-box");
+  if (h3.ms !== null) {
+    h3MsEl.innerText = `${h3.ms} ms`;
+    applyHopHealth(h3.ms, 50, 120, h3MsEl, h3DotEl, h3Box);
+  } else {
+    h3MsEl.innerText = "-- ms";
+  }
+
+  // Hop 4: Global Internet DNS
+  const h4 = stages.hop4;
+  const h4MsEl = document.getElementById("hop4-ms");
+  const h4DotEl = document.getElementById("hop4-dot");
+  const h4Box = document.getElementById("hop4-box");
+  if (h4.ms !== null) {
+    h4MsEl.innerText = `${h4.ms} ms`;
+    applyHopHealth(h4.ms, 80, 160, h4MsEl, h4DotEl, h4Box);
+  } else {
+    h4MsEl.innerText = "Timeout";
+    setHopError(h4MsEl, h4DotEl, h4Box);
+  }
+
+  // Diagnosis Bar & Overall Badge
+  const diagBox = document.getElementById("diagnosis-box");
+  const diagText = document.getElementById("diagnosis-text");
+  const diagIcon = document.getElementById("diagnosis-icon");
+  const overallBadge = document.getElementById("overall-relay-badge");
+
+  diagText.innerText = stages.diagnosis || "All stages clean.";
+  if (stages.overall_status === "healthy") {
+    diagBox.className = "diagnosis-bar diagnosis-green";
+    diagIcon.innerText = "🟢";
+    overallBadge.className = "badge badge-green";
+    overallBadge.innerText = stages.total_rtt_ms ? `Ping: ${Math.round(stages.total_rtt_ms)} ms` : "Fast";
+  } else if (stages.overall_status === "warning") {
+    diagBox.className = "diagnosis-bar diagnosis-amber";
+    diagIcon.innerText = "🟡";
+    overallBadge.className = "badge badge-amber";
+    overallBadge.innerText = "Lag Detected";
+  } else {
+    diagBox.className = "diagnosis-bar diagnosis-red";
+    diagIcon.innerText = "🔴";
+    overallBadge.className = "badge badge-red";
+    overallBadge.innerText = "Disconnected";
+  }
+}
+
+function applyHopHealth(ms, goodThreshold, warnThreshold, textEl, dotEl, boxEl) {
+  if (ms <= goodThreshold) {
+    textEl.className = "hop-ms text-green";
+    dotEl.className = "dot dot-green";
+    boxEl.className = "hop-box";
+  } else if (ms <= warnThreshold) {
+    textEl.className = "hop-ms text-amber";
+    dotEl.className = "dot dot-amber";
+    boxEl.className = "hop-box hop-lag";
+  } else {
+    textEl.className = "hop-ms text-red";
+    dotEl.className = "dot dot-red";
+    boxEl.className = "hop-box hop-error";
+  }
+}
+
+function setHopError(textEl, dotEl, boxEl) {
+  textEl.className = "hop-ms text-red";
+  dotEl.className = "dot dot-red";
+  boxEl.className = "hop-box hop-error";
+}
+
+function updateWifiUI(wifi) {
+  if (!wifi) return;
+
+  const ssidBadge = document.getElementById("wifi-ssid-badge");
+  const sigText = document.getElementById("wifi-signal-text");
+  const sigBar = document.getElementById("wifi-signal-bar");
+  const phyText = document.getElementById("wifi-phy-text");
+  const rxText = document.getElementById("wifi-rx-rate");
+  const txText = document.getElementById("wifi-tx-rate");
+  const bssidText = document.getElementById("wifi-bssid-text");
+  const ceilingVal = document.getElementById("wifi-ceiling-val");
+
+  if (wifi.connected) {
+    ssidBadge.innerText = wifi.ssid || "Connected";
+    sigText.innerText = `${wifi.signal_percent}% (${wifi.signal_health || "Active"})`;
+    sigBar.style.width = `${wifi.signal_percent}%`;
+    sigBar.className = wifi.signal_percent > 65 ? "progress-fill fill-green" : (wifi.signal_percent > 40 ? "progress-fill fill-amber" : "progress-fill fill-red");
+
+    phyText.innerText = wifi.phy_type || "802.11";
+    rxText.innerText = `${wifi.rx_mbps} Mbps`;
+    txText.innerText = `${wifi.tx_mbps} Mbps`;
+    bssidText.innerText = wifi.bssid || "Auto";
+    ceilingVal.innerText = wifi.calculated_ceiling_mbytes || "-- MB/s";
+  } else {
+    ssidBadge.innerText = "Disconnected";
+    sigText.innerText = "No Wi-Fi";
+    sigBar.style.width = "0%";
+    phyText.innerText = "--";
+    rxText.innerText = "-- Mbps";
+    txText.innerText = "-- Mbps";
+    bssidText.innerText = "--";
+    ceilingVal.innerText = "--";
+  }
+}
+
+function updateTrafficWarningUI(alertData) {
+  const box = document.getElementById("traffic-warning-box");
+  const title = document.getElementById("warning-title");
+  const msg = document.getElementById("warning-msg");
+  const btnPause = document.getElementById("btn-pause-hog");
+
+  if (alertData && alertData.alert) {
+    activeHogApp = alertData.app_name;
+    box.classList.remove("hidden");
+    title.innerText = `Airtime Contention: ${alertData.app_name} is active`;
+    msg.innerText = alertData.message;
+    btnPause.innerText = `🛑 Close ${alertData.app_name}`;
+  } else {
+    activeHogApp = null;
+    box.classList.add("hidden");
+  }
+}
+
+async function loadInitialDevices() {
+  const container = document.getElementById("devices-container");
+  const badge = document.getElementById("devices-count-badge");
+  if (!container || !window.pywebview?.api) return;
+
+  container.innerHTML = `<div class="loading-state">Scanning local subnet for active devices...</div>`;
+  try {
+    const devices = await window.pywebview.api.scan_devices();
+    badge.innerText = `${devices.length} Online`;
+    container.innerHTML = "";
+
+    if (devices.length === 0) {
+      container.innerHTML = `<div class="loading-state">No devices discovered on subnet.</div>`;
+      return;
+    }
+
+    devices.forEach(d => {
+      const row = document.createElement("div");
+      row.className = "device-row";
+
+      let icon = "📱";
+      let tagClass = "tag-device";
+      let tagText = "Device";
+
+      if (d.is_self) {
+        icon = "💻";
+        tagClass = "tag-self";
+        tagText = "This PC";
+      } else if (d.is_gateway) {
+        icon = "🌐";
+        tagClass = "tag-gateway";
+        tagText = "Gateway";
+      } else if (d.type === "phone") {
+        icon = "📱";
+        tagClass = "tag-phone";
+        tagText = "Phone";
+      }
+
+      const showTagBtn = !d.is_self;
+
+      row.innerHTML = `
+        <div class="device-left">
+          <span class="device-icon">${icon}</span>
+          <div>
+            <strong class="device-name">${escapeHtml(d.name || "Connected Device")}</strong>
+            <span class="device-sub">${escapeHtml(d.model || "")}</span>
+            <span class="device-sub-meta">${escapeHtml(d.ip)} • ${escapeHtml(d.mac)}</span>
+          </div>
+        </div>
+        <div class="device-right-actions">
+          <span class="device-tag ${tagClass}">${tagText}</span>
+          ${showTagBtn ? `<button class="btn-tag-device" onclick="openTagModal('${escapeHtml(d.ip)}', '${escapeHtml(d.name || "")}', '${escapeHtml(d.model || "")}', '${escapeHtml(d.mac || "")}')">✏️ Tag Model</button>` : ""}
+        </div>
+      `;
+      container.appendChild(row);
+    });
+  } catch (err) {
+    console.error("Error loading devices:", err);
+  }
+}
+
+// Modal Handlers for Device Tagging
+window.openTagModal = function(ip, currentName, currentModel, mac) {
+  document.getElementById("tag-ip").value = ip;
+  document.getElementById("tag-ip-display").innerText = `${ip} (${mac})`;
+  document.getElementById("tag-name-input").value = currentName || "My Phone";
+  document.getElementById("tag-model-input").value = currentModel || "Vivo / Android";
+  document.getElementById("tag-modal")?.classList.remove("hidden");
+};
+
+window.closeTagModal = function() {
+  document.getElementById("tag-modal")?.classList.add("hidden");
+};
+
+window.applyPreset = function(name, model) {
+  document.getElementById("tag-name-input").value = name;
+  document.getElementById("tag-model-input").value = model;
+};
+
+window.saveDeviceTag = async function() {
+  const ip = document.getElementById("tag-ip").value;
+  const name = document.getElementById("tag-name-input").value.trim();
+  const model = document.getElementById("tag-model-input").value.trim();
+
+  if (!ip || !name) return;
+
+  if (window.pywebview?.api) {
+    const res = await window.pywebview.api.tag_device(ip, name, model, "phone");
+    showFeedback(res.message);
+    closeTagModal();
+    loadInitialDevices();
+  }
+};
+
+async function handleSpeedBoost() {
+  const btn = document.getElementById("btn-master-boost");
+  btn.innerText = "⚡ Boosting...";
+  const res = await window.pywebview.api.execute_speed_boost();
+  btn.innerText = "⚡ Boost Complete!";
+  showFeedback(`Speed Boost Applied: ${res.dns_message} | ${res.tcp_message}`);
+  setTimeout(() => { btn.innerText = "⚡ 1-Click Speed Boost"; }, 2500);
+}
+
+async function handleDnsBenchmark() {
+  showFeedback("Running live DNS benchmark across Google, Cloudflare, Quad9, and OpenDNS...");
+  const results = await window.pywebview.api.benchmark_dns();
+  let msg = "Real-Time DNS Latency Results:\n";
+  results.forEach(r => {
+    const ms = r.latency_ms !== null ? `${r.latency_ms} ms` : "Timeout";
+    const star = r.is_fastest ? " 🏆 (Fastest!)" : "";
+    msg += `• ${r.name} (${r.ip}): ${ms}${star}\n`;
+  });
+  showFeedback(msg);
+}
+
+async function handleFlushDns() {
+  const res = await window.pywebview.api.flush_dns();
+  showFeedback(res.message);
+}
+
+async function handleOpenRouter() {
+  await window.pywebview.api.open_router_admin();
+  showFeedback("Opening router gateway portal in default browser...");
+}
+
+async function handleTerminateHog() {
+  if (!activeHogApp) return;
+  const res = await window.pywebview.api.terminate_hog_app(activeHogApp);
+  showFeedback(res.message);
+  document.getElementById("traffic-warning-box")?.classList.add("hidden");
+}
+
+async function launchFloatingPill() {
+  const res = await window.pywebview.api.launch_floating_pill();
+  showFeedback(res.message);
+}
+
+function showFeedback(text) {
+  const box = document.getElementById("action-feedback");
+  if (!box) return;
+  box.classList.remove("hidden");
+  box.innerText = text;
+  setTimeout(() => { box.classList.add("hidden"); }, 5000);
+}
+
+function escapeHtml(str) {
+  if (!str) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}

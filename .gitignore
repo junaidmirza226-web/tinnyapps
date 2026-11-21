@@ -1,0 +1,22 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Caches and logs
+*.log
+netguardian_crash.log
+
+# Local user configurations
+config.json
+.env
+
+# PyInstaller intermediate build caches (dist/ is preserved for standalone executable)
+build/
+*.manifest
+
+# OS generated files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/

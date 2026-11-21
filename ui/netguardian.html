@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetGuardian Command Center</title>
+  <link rel="stylesheet" href="netguardian.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="top-nav">
+      <div class="brand-group">
+        <div class="logo-box">📡</div>
+        <div>
+          <div class="brand-title-row">
+            <h1>NetGuardian</h1>
+            <span class="live-pill">
+              <span class="dot-pulse"></span> LIVE HARDWARE TELEMETRY
+            </span>
+          </div>
+          <p class="brand-sub">Real-time internet, router, Wi-Fi & device speed optimizer</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button class="btn-boost" id="btn-master-boost">
+          <span class="icon">⚡</span> 1-Click Speed Boost
+        </button>
+        <button class="btn-secondary" id="btn-launch-pill" title="Show desktop floating speed pill">
+          📌 Desktop Pill
+        </button>
+      </div>
+    </header>
+
+    <!-- Airtime Contention Warning Banner (Auto Process Guard) -->
+    <div id="traffic-warning-box" class="warning-banner hidden">
+      <div class="warning-content">
+        <span class="warning-icon">⚠️</span>
+        <div>
+          <strong id="warning-title" class="warning-heading">Airtime Contention Detected</strong>
+          <span id="warning-msg" class="warning-detail">An application is transmitting heavy background traffic on half-duplex Wi-Fi.</span>
+        </div>
+      </div>
+      <div class="warning-actions">
+        <button id="btn-pause-hog" class="btn-warning-action">🛑 Close Process</button>
+        <button id="btn-dismiss-warning" class="btn-ghost">✕</button>
+      </div>
+    </div>
+
+    <!-- Main Grid -->
+    <main class="dashboard-grid">
+      <!-- 1. Live Relay Stages (Where is the lag right now?) -->
+      <section class="card relay-card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Live Relay Stages (Route Health)</h2>
+            <p class="card-subtitle">Identifies instantly whether lag is in your room, your house, or your ISP</p>
+          </div>
+          <span id="overall-relay-badge" class="badge badge-green">Measuring...</span>
+        </div>
+
+        <div class="relay-nodes-grid">
+          <!-- Hop 1 -->
+          <div class="hop-box" id="hop1-box">
+            <span class="hop-label">Hop 1: Your Room</span>
+            <strong class="hop-name" id="hop1-title">Laptop ➔ Router</strong>
+            <div class="hop-metric">
+              <span class="dot dot-green" id="hop1-dot"></span>
+              <span class="hop-ms text-green" id="hop1-ms">-- ms</span>
+            </div>
+            <span class="hop-sub" id="hop1-target">192.168.100.1</span>
+          </div>
+
+          <!-- Hop 2 -->
+          <div class="hop-box" id="hop2-box">
+            <span class="hop-label">Hop 2: Your House</span>
+            <strong class="hop-name">Router ➔ Bridge</strong>
+            <div class="hop-metric">
+              <span class="dot dot-green" id="hop2-dot"></span>
+              <span class="hop-ms text-green" id="hop2-ms">-- ms</span>
+            </div>
+            <span class="hop-sub" id="hop2-target">LAN Cable</span>
+          </div>
+
+          <!-- Hop 3 -->
+          <div class="hop-box" id="hop3-box">
+            <span class="hop-label">Hop 3: Your Street</span>
+            <strong class="hop-name">ONT ➔ ISP Node</strong>
+            <div class="hop-metric">
+              <span class="dot dot-green" id="hop3-dot"></span>
+              <span class="hop-ms text-green" id="hop3-ms">-- ms</span>
+            </div>
+            <span class="hop-sub">Regional Core</span>
+          </div>
+
+          <!-- Hop 4 -->
+          <div class="hop-box" id="hop4-box">
+            <span class="hop-label">Hop 4: The World</span>
+            <strong class="hop-name">ISP ➔ Internet</strong>
+            <div class="hop-metric">
+              <span class="dot dot-green" id="hop4-dot"></span>
+              <span class="hop-ms text-green" id="hop4-ms">-- ms</span>
+            </div>
+            <span class="hop-sub">Google / Cloudflare</span>
+          </div>
+        </div>
+
+        <!-- Live Diagnosis Bar -->
+        <div id="diagnosis-box" class="diagnosis-bar diagnosis-green">
+          <span id="diagnosis-icon">🟢</span>
+          <span id="diagnosis-text">All stages healthy. Full bandwidth available.</span>
+        </div>
+      </section>
+
+      <!-- Middle 2-Column Split: Wi-Fi Radar & Connected Devices -->
+      <div class="split-row">
+        <!-- Wi-Fi Radar & Speed Ceiling -->
+        <section class="card wifi-card">
+          <div class="card-header">
+            <h2 class="card-title">Wi-Fi Radar & Speed Ceiling</h2>
+            <span class="badge badge-cyan" id="wifi-ssid-badge">Scanning...</span>
+          </div>
+
+          <div class="wifi-metrics-body">
+            <!-- Signal Strength Bar -->
+            <div class="signal-row">
+              <div class="signal-labels">
+                <span>Signal Quality:</span>
+                <strong id="wifi-signal-text" class="text-green">0%</strong>
+              </div>
+              <div class="progress-track">
+                <div id="wifi-signal-bar" class="progress-fill fill-green" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Wi-Fi Attributes Grid -->
+            <div class="attributes-grid">
+              <div class="attr-box">
+                <span class="attr-lbl">Radio Protocol</span>
+                <strong id="wifi-phy-text" class="attr-val">802.11</strong>
+              </div>
+              <div class="attr-box">
+                <span class="attr-lbl">Wi-Fi Receive Rate</span>
+                <strong id="wifi-rx-rate" class="attr-val text-cyan">0.0 Mbps</strong>
+              </div>
+              <div class="attr-box">
+                <span class="attr-lbl">Transmit (Upload) Rate</span>
+                <strong id="wifi-tx-rate" class="attr-val text-cyan">0.0 Mbps</strong>
+              </div>
+              <div class="attr-box">
+                <span class="attr-lbl">BSSID / AP</span>
+                <strong id="wifi-bssid-text" class="attr-val font-mono">--:--:--</strong>
+              </div>
+            </div>
+
+            <!-- Download Speed Ceiling Callout -->
+            <div class="ceiling-callout">
+              <span class="ceiling-icon">📊</span>
+              <div>
+                <strong>Physical Download Ceiling:</strong>
+                <span id="wifi-ceiling-val" class="ceiling-number">-- MB/s</span>
+                <p class="ceiling-sub">Estimated maximum download limit based on current Wi-Fi link rate and airtime.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Connected Devices Radar (ARP Scan) -->
+        <section class="card devices-card">
+          <div class="card-header">
+            <div class="header-left">
+              <h2 class="card-title">Connected Devices Radar</h2>
+              <span id="devices-count-badge" class="badge badge-green">0 Devices</span>
+            </div>
+            <button class="btn-mini" id="btn-refresh-devices">Scan Now</button>
+          </div>
+
+          <div class="devices-list" id="devices-container">
+            <div class="loading-state">Scanning local subnet for active devices...</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Device Tag Modal Dialog -->
+      <div id="tag-modal" class="modal-overlay hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h3>🏷️ Tag Connected Device</h3>
+            <button onclick="closeTagModal()" class="btn-ghost">✕</button>
+          </div>
+          <div class="modal-body">
+            <input type="hidden" id="tag-ip" />
+            <div class="input-group">
+              <label>Device IP & MAC:</label>
+              <div id="tag-ip-display" class="font-mono text-cyan text-xs">--</div>
+            </div>
+            <div class="input-group">
+              <label for="tag-name-input">Friendly Name / Owner:</label>
+              <input type="text" id="tag-name-input" placeholder="e.g., My Phone, Brother's Phone" class="modal-input" />
+            </div>
+            <div class="input-group">
+              <label for="tag-model-input">Phone / Device Model:</label>
+              <input type="text" id="tag-model-input" placeholder="e.g., Vivo Y20, Samsung Galaxy S22, iPhone 14" class="modal-input" />
+            </div>
+            <div class="quick-preset-chips">
+              <span class="preset-label">Quick Presets:</span>
+              <button type="button" class="chip" onclick="applyPreset('My Mobile Phone', 'Vivo Smartphone')">📱 Vivo</button>
+              <button type="button" class="chip" onclick="applyPreset('Junai iPhone', 'Apple iPhone')">🍎 iPhone</button>
+              <button type="button" class="chip" onclick="applyPreset('Samsung Galaxy', 'Samsung Galaxy')">📱 Samsung</button>
+              <button type="button" class="chip" onclick="applyPreset('Realme Phone', 'Realme Android')">📱 Realme</button>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button onclick="closeTagModal()" class="btn-secondary">Cancel</button>
+            <button onclick="saveDeviceTag()" class="btn-boost">💾 Save Tag</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Speed & 1-Click Power Controls -->
+      <section class="card controls-card">
+        <div class="controls-split">
+          <!-- Live Bandwidth Counters -->
+          <div class="bandwidth-readouts">
+            <div class="bw-box">
+              <span class="bw-direction">DOWNLOAD SPEED</span>
+              <strong id="live-dl-text" class="bw-val text-green">0.0 KB/s</strong>
+            </div>
+            <div class="bw-box">
+              <span class="bw-direction">UPLOAD SPEED</span>
+              <strong id="live-ul-text" class="bw-val text-cyan">0.0 KB/s</strong>
+            </div>
+          </div>
+
+          <!-- Action Buttons -->
+          <div class="action-buttons-group">
+            <button class="btn-action" id="btn-dns-bench">
+              <span>🚀</span> Benchmark Fastest DNS
+            </button>
+            <button class="btn-action" id="btn-flush-dns">
+              <span>🧹</span> Flush DNS Cache
+            </button>
+            <button class="btn-action" id="btn-open-router">
+              <span>🌐</span> Open Router Settings
+            </button>
+          </div>
+        </div>
+
+        <div id="action-feedback" class="action-feedback hidden">
+          <!-- Status feedback messages -->
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="netguardian.js"></script>
+</body>
+</html>

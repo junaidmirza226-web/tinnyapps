@@ -1,0 +1,147 @@
+"""
+NetGuardian - Master Application & Native Bridge
+Real-time internet, router, Wi-Fi & device speed analyzer and optimizer.
+"""
+
+import sys
+import os
+import subprocess
+import webbrowser
+from typing import Dict, List, Any, Optional
+
+# Ensure project root is in path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import webview
+
+from core.network_telemetry import NetworkTelemetry
+from core.wlan_engine import WlanEngine
+from core.process_monitor import ProcessMonitor
+
+class NetGuardianBridge:
+    def __init__(self):
+        self.telemetry = NetworkTelemetry()
+        self._pill_process: Optional[subprocess.Popen] = None
+
+    def get_realtime_data(self) -> Dict[str, Any]:
+        """Provides real hardware bandwidth, hop pings, Wi-Fi stats, and airtime alert."""
+        bw = self.telemetry.poll_bandwidth()
+        stages = self.telemetry.get_relay_stages()
+        wifi = WlanEngine.get_wifi_diagnostics()
+        alert = ProcessMonitor.check_airtime_contention()
+
+        return {
+            "bandwidth": bw,
+            "relay_stages": stages,
+            "wifi": wifi,
+            "traffic_alert": alert
+        }
+
+    def scan_devices(self) -> List[Dict[str, Any]]:
+        """Scans the local subnet using the Windows kernel ARP table."""
+        return self.telemetry.scan_connected_devices()
+
+    def benchmark_dns(self) -> List[Dict[str, Any]]:
+        """Runs live latency test against major public DNS servers."""
+        return self.telemetry.benchmark_dns()
+
+    def execute_speed_boost(self) -> Dict[str, Any]:
+        """Flushes DNS cache and sets TCP auto-tuning level to normal."""
+        dns_res = self.telemetry.flush_dns()
+        tcp_res = self.telemetry.optimize_tcp_stack()
+        return {
+            "success": True,
+            "dns_message": dns_res.get("message", "DNS flushed"),
+            "tcp_message": tcp_res.get("message", "TCP optimized")
+        }
+
+    def flush_dns(self) -> Dict[str, Any]:
+        """Flushes Windows DNS cache."""
+        return self.telemetry.flush_dns()
+
+    def terminate_hog_app(self, app_name: str) -> Dict[str, Any]:
+        """Terminates an airtime-contention background process."""
+        return ProcessMonitor.terminate_app(app_name)
+
+    def open_router_admin(self) -> bool:
+        """Opens the router gateway portal in default browser."""
+        gw = self.telemetry.gateway_ip or "192.168.100.1"
+        url = f"http://{gw}"
+        webbrowser.open(url)
+        return True
+
+    def launch_floating_pill(self) -> Dict[str, Any]:
+        """Toggles the floating desktop pill HUD."""
+        if self._pill_process and self._pill_process.poll() is None:
+            self._pill_process.terminate()
+            self._pill_process = None
+            return {"active": False, "message": "Floating speed pill closed."}
+        else:
+            if getattr(sys, "frozen", False):
+                self._pill_process = subprocess.Popen([sys.executable, "--pill"])
+            else:
+                base_dir = os.path.dirname(os.path.abspath(__file__))
+                pill_script = os.path.join(base_dir, "widget", "floating_pill.py")
+                self._pill_process = subprocess.Popen([sys.executable, pill_script], cwd=base_dir)
+            return {"active": True, "message": "Floating speed pill launched on desktop."}
+
+    def tag_device(self, ip: str, name: str, model: str, dev_type: str = "phone") -> Dict[str, Any]:
+        """Saves a personalized name and model for a connected device in config.json."""
+        from core.config import tag_device
+        success = tag_device(ip, name, model, dev_type)
+        return {
+            "success": success,
+            "message": f"Successfully tagged {ip} as '{name}' ({model})."
+        }
+
+    def shutdown(self):
+        self.telemetry.stop()
+        if self._pill_process and self._pill_process.poll() is None:
+            self._pill_process.terminate()
+
+def get_base_dir():
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return sys._MEIPASS
+    return os.path.dirname(os.path.abspath(__file__))
+
+def main():
+    if "--pill" in sys.argv:
+        from widget.floating_pill import SpeedPillWidget
+        pill = SpeedPillWidget()
+        pill.run()
+        return
+
+    base_dir = get_base_dir()
+    html_path = os.path.join(base_dir, "ui", "netguardian.html")
+
+    api = NetGuardianBridge()
+
+    window = webview.create_window(
+        title="NetGuardian - Real-Time Internet, Router & Wi-Fi Command Center",
+        url=html_path,
+        js_api=api,
+        width=1040,
+        height=660,
+        min_size=(880, 560),
+        background_color="#080c14"
+    )
+
+    try:
+        webview.start(debug=False)
+    finally:
+        api.shutdown()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        import traceback
+        import ctypes
+        err_msg = traceback.format_exc()
+        try:
+            log_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(__file__)
+            with open(os.path.join(log_dir, "netguardian_crash.log"), "w", encoding="utf-8") as f:
+                f.write(err_msg)
+        except Exception:
+            pass
+        ctypes.windll.user32.MessageBoxW(0, f"NetGuardian encountered an issue starting up:\n\n{e}\n\nPlease check netguardian_crash.log", "NetGuardian Error", 0x10)

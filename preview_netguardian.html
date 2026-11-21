@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetGuardian Preview</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .pulse-dot {
+      animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.15); }
+    }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0 select-none">
+  <div class="py-2 space-y-4">
+    <!-- Top Bar -->
+    <div class="flex items-center justify-between pb-3 border-b border-[var(--card-border)]">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-white font-bold shadow-md shadow-cyan-500/20">
+          📡
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h2 class="font-bold text-sm tracking-tight text-[var(--foreground)]">NetGuardian</h2>
+            <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">Live Interactive Mockup</span>
+          </div>
+          <p class="text-[11px] text-[var(--muted-foreground)]">Real-time internet, router, Wi-Fi & device speed command center</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-quick-boost" onclick="triggerBoost()" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-500/20 flex items-center gap-1.5 transition-all">
+          <span>⚡</span> 1-Click Speed Boost
+        </button>
+      </div>
+    </div>
+
+    <!-- Active Traffic Warning Banner (Airtime Contention) -->
+    <div id="traffic-warning-box" class="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 flex items-start justify-between gap-3 text-xs transition-all">
+      <div class="flex items-start gap-2.5">
+        <span class="text-amber-400 text-base leading-none">⚠️</span>
+        <div>
+          <strong class="text-amber-300 font-semibold block">Airtime Contention Detected (Upload Choking Download)</strong>
+          <span class="text-[var(--muted-foreground)] text-[11px]">
+            <span class="font-mono text-amber-200">NectarLink</span> is streaming your display at <span class="font-bold text-amber-300">120 Mbps TX</span>. On 2.4 GHz half-duplex Wi-Fi, this caps download speed at ~4.5 Mbps.
+          </span>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button onclick="pauseNectarLink()" class="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 font-medium text-[11px] transition">
+          🛑 Pause Stream
+        </button>
+        <button onclick="dismissWarning()" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)] text-xs p-1">✕</button>
+      </div>
+    </div>
+
+    <!-- 1. LIVE RELAY STAGES (Where is the Lag Right Now?) -->
+    <div class="p-3.5 rounded-xl border border-[var(--card-border)] bg-[var(--card)]/50 space-y-3">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-semibold text-[var(--foreground)]">Live Relay Stages</span>
+          <span class="text-[10px] text-[var(--muted-foreground)]">(Instant Hop-by-Hop Bottleneck Finder)</span>
+        </div>
+        <!-- Simulation Test Buttons -->
+        <div class="flex items-center gap-1 text-[10px]">
+          <span class="text-[var(--muted-foreground)] mr-1">Simulate:</span>
+          <button onclick="setStageState('clean')" class="px-2 py-0.5 rounded bg-[var(--surface-hover)] border border-[var(--card-border)] text-emerald-400 hover:bg-emerald-500/10">Clean 🟢</button>
+          <button onclick="setStageState('wifi_lag')" class="px-2 py-0.5 rounded bg-[var(--surface-hover)] border border-[var(--card-border)] text-amber-400 hover:bg-amber-500/10">Wi-Fi Lag 🟡</button>
+          <button onclick="setStageState('isp_lag')" class="px-2 py-0.5 rounded bg-[var(--surface-hover)] border border-[var(--card-border)] text-red-400 hover:bg-red-500/10">ISP Lag 🔴</button>
+        </div>
+      </div>
+
+      <!-- Relay Flow Nodes -->
+      <div class="grid grid-cols-4 gap-2 text-center text-xs">
+        <!-- Stage 1 -->
+        <div id="stage-1" class="p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex flex-col items-center transition-all">
+          <span class="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wider">Hop 1: Your Room</span>
+          <strong class="text-sm font-bold text-[var(--foreground)] mt-0.5">Laptop ➔ Tenda</strong>
+          <div class="flex items-center gap-1.5 mt-1">
+            <span id="stage-1-dot" class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+            <span id="stage-1-ms" class="font-mono text-emerald-400 font-bold">1 ms</span>
+          </div>
+          <span id="stage-1-desc" class="text-[10px] text-emerald-300/80 mt-0.5">Wi-Fi Link Clean</span>
+        </div>
+
+        <!-- Stage 2 -->
+        <div id="stage-2" class="p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex flex-col items-center transition-all">
+          <span class="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wider">Hop 2: Your House</span>
+          <strong class="text-sm font-bold text-[var(--foreground)] mt-0.5">Tenda ➔ Huawei</strong>
+          <div class="flex items-center gap-1.5 mt-1">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+            <span class="font-mono text-emerald-400 font-bold">2 ms</span>
+          </div>
+          <span class="text-[10px] text-emerald-300/80 mt-0.5">LAN Bridge Fast</span>
+        </div>
+
+        <!-- Stage 3 -->
+        <div id="stage-3" class="p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex flex-col items-center transition-all">
+          <span class="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wider">Hop 3: Your Street</span>
+          <strong class="text-sm font-bold text-[var(--foreground)] mt-0.5">Huawei ➔ ISP Node</strong>
+          <div class="flex items-center gap-1.5 mt-1">
+            <span id="stage-3-dot" class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+            <span id="stage-3-ms" class="font-mono text-emerald-400 font-bold">18 ms</span>
+          </div>
+          <span id="stage-3-desc" class="text-[10px] text-emerald-300/80 mt-0.5">Fiber Station OK</span>
+        </div>
+
+        <!-- Stage 4 -->
+        <div id="stage-4" class="p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex flex-col items-center transition-all">
+          <span class="text-[10px] font-medium text-[var(--muted-foreground)] uppercase tracking-wider">Hop 4: The World</span>
+          <strong class="text-sm font-bold text-[var(--foreground)] mt-0.5">ISP ➔ Internet</strong>
+          <div class="flex items-center gap-1.5 mt-1">
+            <span id="stage-4-dot" class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+            <span id="stage-4-ms" class="font-mono text-emerald-400 font-bold">22 ms</span>
+          </div>
+          <span id="stage-4-desc" class="text-[10px] text-emerald-300/80 mt-0.5">Global DNS Low Latency</span>
+        </div>
+      </div>
+
+      <!-- Real-time diagnosis status bar -->
+      <div id="status-bar" class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span>✅</span>
+          <span><strong>Diagnosis:</strong> All stages clean. Full 10–20 Mbps bandwidth unlocked.</span>
+        </div>
+        <span class="font-mono text-[11px] text-emerald-400/90 font-semibold">Total RTT: 23 ms</span>
+      </div>
+    </div>
+
+    <!-- 2. WI-FI RADAR & 3. CONNECTED DEVICES SPLIT -->
+    <div class="grid grid-cols-2 gap-3">
+      <!-- Wi-Fi Radar & Ceiling -->
+      <div class="p-3.5 rounded-xl border border-[var(--card-border)] bg-[var(--card)]/50 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold text-[var(--foreground)]">Wi-Fi Health & Speed Ceiling</span>
+          <span class="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-400 font-mono">Tenda_301</span>
+        </div>
+
+        <div class="space-y-2 text-xs">
+          <div>
+            <div class="flex justify-between text-[11px] mb-1">
+              <span class="text-[var(--muted-foreground)]">Signal Strength</span>
+              <strong id="wifi-signal-text" class="text-emerald-400">84% (Strong)</strong>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-[var(--surface-hover)] overflow-hidden">
+              <div id="wifi-signal-bar" class="h-full bg-emerald-400 rounded-full transition-all" style="width: 84%"></div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+            <div class="p-2 rounded bg-[var(--surface-hover)]/40 border border-[var(--card-border)]">
+              <span class="text-[var(--muted-foreground)] block text-[10px]">Wi-Fi Band & Channel</span>
+              <strong class="text-[var(--foreground)] font-mono">2.4 GHz (Ch 6)</strong>
+            </div>
+            <div class="p-2 rounded bg-[var(--surface-hover)]/40 border border-[var(--card-border)]">
+              <span class="text-[var(--muted-foreground)] block text-[10px]">Negotiated Link Rate</span>
+              <strong id="wifi-link-rate" class="text-cyan-400 font-mono">144.0 Mbps</strong>
+            </div>
+          </div>
+
+          <div class="p-2 rounded bg-cyan-500/10 border border-cyan-500/20 text-[11px] text-cyan-300">
+            📊 <strong>Calculated Download Ceiling:</strong> <span id="wifi-ceiling-text" class="font-bold">~18.2 MB/s</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Connected Devices Radar -->
+      <div class="p-3.5 rounded-xl border border-[var(--card-border)] bg-[var(--card)]/50 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-1.5">
+            <span class="text-xs font-semibold text-[var(--foreground)]">Connected Devices Radar</span>
+            <span class="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 font-mono">4 Online</span>
+          </div>
+          <button onclick="scanDevicesMock()" class="text-[10px] text-cyan-400 hover:underline">Scan Again</button>
+        </div>
+
+        <div class="space-y-1.5 text-xs max-h-[145px] overflow-y-auto pr-1">
+          <div class="p-2 rounded bg-[var(--surface-hover)]/60 border border-[var(--card-border)] flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span>💻</span>
+              <div>
+                <strong class="text-[var(--foreground)] block text-[11px]">HP Dragonfly (This PC)</strong>
+                <span class="text-[10px] font-mono text-[var(--muted-foreground)]">192.168.0.103</span>
+              </div>
+            </div>
+            <span class="text-[10px] text-emerald-400 font-mono">Primary</span>
+          </div>
+
+          <div class="p-2 rounded bg-[var(--surface-hover)]/60 border border-[var(--card-border)] flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span>📱</span>
+              <div>
+                <strong class="text-[var(--foreground)] block text-[11px]">Vivo / Realme Mobile</strong>
+                <span class="text-[10px] font-mono text-[var(--muted-foreground)]">192.168.0.102</span>
+              </div>
+            </div>
+            <span class="text-[10px] text-[var(--muted-foreground)] font-mono">2.1 ms</span>
+          </div>
+
+          <div class="p-2 rounded bg-[var(--surface-hover)]/60 border border-[var(--card-border)] flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span>📡</span>
+              <div>
+                <strong class="text-[var(--foreground)] block text-[11px]">Tenda Sub-Router</strong>
+                <span class="text-[10px] font-mono text-[var(--muted-foreground)]">192.168.0.1</span>
+              </div>
+            </div>
+            <span class="text-[10px] text-cyan-400 font-mono">Gateway</span>
+          </div>
+
+          <div class="p-2 rounded bg-[var(--surface-hover)]/60 border border-[var(--card-border)] flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span>🌐</span>
+              <div>
+                <strong class="text-[var(--foreground)] block text-[11px]">Huawei Optical ONT</strong>
+                <span class="text-[10px] font-mono text-[var(--muted-foreground)]">192.168.100.1</span>
+              </div>
+            </div>
+            <span class="text-[10px] text-purple-400 font-mono">Fiber Node</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. 1-CLICK ACTIONS & FLOATING PILL PREVIEW -->
+    <div class="flex items-center justify-between pt-2 border-t border-[var(--card-border)]">
+      <div class="flex items-center gap-2">
+        <button onclick="benchmarkDNS()" class="px-2.5 py-1.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] hover:bg-[var(--surface-hover)] text-xs text-[var(--foreground)] font-medium flex items-center gap-1.5 transition">
+          <span>🚀</span> Benchmark Fastest DNS
+        </button>
+        <button onclick="flushDNSMock()" class="px-2.5 py-1.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] hover:bg-[var(--surface-hover)] text-xs text-[var(--foreground)] font-medium flex items-center gap-1.5 transition">
+          <span>🧹</span> Flush DNS Cache
+        </button>
+        <button onclick="openRouterPage()" class="px-2.5 py-1.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] hover:bg-[var(--surface-hover)] text-xs text-[var(--foreground)] font-medium flex items-center gap-1.5 transition">
+          <span>🌐</span> Open Huawei Settings
+        </button>
+      </div>
+
+      <!-- Floating Pill Preview Badge -->
+      <div class="flex items-center gap-2">
+        <span class="text-[11px] text-[var(--muted-foreground)]">Desktop Pill:</span>
+        <div class="px-2.5 py-1 rounded-full bg-[#0b0f19] border border-cyan-500/30 text-xs font-mono flex items-center gap-2 shadow-lg shadow-black/50">
+          <span class="text-emerald-400 font-bold">↓ 14.8 MB/s</span>
+          <span class="text-cyan-400 font-bold">↑ 2.2 MB/s</span>
+          <span class="text-amber-400 font-bold">⚡ 18ms</span>
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+        </div>
+      </div>
+    </div>
+
+    <div id="feedback-log" class="text-[11px] font-mono text-cyan-400 p-2 rounded bg-[var(--surface-hover)] border border-[var(--card-border)] hidden">
+      <!-- Output feedback -->
+    </div>
+  </div>
+
+  <script>
+    function log(msg) {
+      const el = document.getElementById('feedback-log');
+      el.classList.remove('hidden');
+      el.innerText = msg;
+      setTimeout(() => { el.classList.add('hidden'); }, 3500);
+    }
+
+    function triggerBoost() {
+      log('⚡ 1-Click Speed Boost triggered: DNS cache flushed, TCP auto-tuning verified, network buffers cleared!');
+    }
+
+    function pauseNectarLink() {
+      document.getElementById('traffic-warning-box').classList.add('opacity-40');
+      log('🛑 NectarLink display streaming paused. Wi-Fi half-duplex airtime freed up 100% for downloads!');
+      setTimeout(() => {
+        document.getElementById('traffic-warning-box').classList.add('hidden');
+      }, 1000);
+    }
+
+    function dismissWarning() {
+      document.getElementById('traffic-warning-box').classList.add('hidden');
+    }
+
+    function setStageState(state) {
+      const s1 = document.getElementById('stage-1');
+      const s1Ms = document.getElementById('stage-1-ms');
+      const s1Desc = document.getElementById('stage-1-desc');
+      const s3 = document.getElementById('stage-3');
+      const s3Ms = document.getElementById('stage-3-ms');
+      const s3Desc = document.getElementById('stage-3-desc');
+      const status = document.getElementById('status-bar');
+
+      if (state === 'clean') {
+        s1.className = 'p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex flex-col items-center transition-all';
+        s1Ms.innerText = '1 ms';
+        s1Ms.className = 'font-mono text-emerald-400 font-bold';
+        s1Desc.innerText = 'Wi-Fi Link Clean';
+
+        s3.className = 'p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex flex-col items-center transition-all';
+        s3Ms.innerText = '18 ms';
+        s3Ms.className = 'font-mono text-emerald-400 font-bold';
+        s3Desc.innerText = 'Fiber Station OK';
+
+        status.className = 'p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs flex items-center justify-between';
+        status.innerHTML = '<div class=\"flex items-center gap-2\"><span>✅</span><span><strong>Diagnosis:</strong> All stages clean. Full 10–20 Mbps bandwidth unlocked.</span></div><span class=\"font-mono text-[11px] text-emerald-400/90 font-semibold\">Total RTT: 23 ms</span>';
+        log('Simulation: Clean normal network state.');
+      } else if (state === 'wifi_lag') {
+        s1.className = 'p-2.5 rounded-lg border border-amber-500/50 bg-amber-500/10 flex flex-col items-center transition-all';
+        s1Ms.innerText = '245 ms';
+        s1Ms.className = 'font-mono text-amber-400 font-bold';
+        s1Desc.innerText = 'Wi-Fi Choked / Far';
+
+        status.className = 'p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center justify-between';
+        status.innerHTML = '<div class=\"flex items-center gap-2\"><span>⚠️</span><span><strong>Diagnosis:</strong> Hop 1 (Your Room Wi-Fi) is lagging! Move closer to Tenda router or pause screen streams.</span></div><span class=\"font-mono text-[11px] text-amber-400 font-semibold\">Total RTT: 268 ms</span>';
+        log('Simulation: Wi-Fi Hop 1 lag (Like last night at 57% signal on Channel 5).');
+      } else if (state === 'isp_lag') {
+        s1.className = 'p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex flex-col items-center transition-all';
+        s1Ms.innerText = '1 ms';
+        s1Desc.innerText = 'Wi-Fi Link Clean';
+
+        s3.className = 'p-2.5 rounded-lg border border-red-500/50 bg-red-500/10 flex flex-col items-center transition-all';
+        s3Ms.innerText = '620 ms';
+        s3Ms.className = 'font-mono text-red-400 font-bold';
+        s3Desc.innerText = 'ISP Area Peak Rush';
+
+        status.className = 'p-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center justify-between';
+        status.innerHTML = '<div class=\"flex items-center gap-2\"><span>🔴</span><span><strong>Diagnosis:</strong> Your Wi-Fi is 100% fine! ISP regional exchange has peak-hour neighborhood congestion.</span></div><span class=\"font-mono text-[11px] text-red-400 font-semibold\">Total RTT: 644 ms</span>';
+        log('Simulation: ISP Area Congestion (Like 10:30 PM peak rush hour).');
+      }
+    }
+
+    function benchmarkDNS() {
+      log('Testing DNS: Cloudflare (1.1.1.1: 14ms) | Google (8.8.8.8: 22ms) | Quad9 (9.9.9.9: 31ms) ➔ Cloudflare is 36% faster! Applied.');
+    }
+
+    function flushDNSMock() {
+      log('🧹 Successfully flushed Windows DNS Resolver Cache (ipconfig /flushdns).');
+    }
+
+    function openRouterPage() {
+      log('🌐 Opening http://192.168.100.1 (Huawei ONT Portal) in default browser...');
+    }
+
+    function scanDevicesMock() {
+      log('📡 Subnet ARP scan complete: 4 active devices verified.');
+    }
+  </script>
+</body>
+</html>
