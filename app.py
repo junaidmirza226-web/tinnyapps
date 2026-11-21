@@ -19,12 +19,14 @@ from core.wlan_engine import WlanEngine
 from core.process_monitor import ProcessMonitor
 from core.speed_test import SpeedTestEngine
 from core.router_ai import RouterAIEngine
+from core.updater import AutoUpdater
 
 class NetGuardianBridge:
     def __init__(self):
         self.telemetry = NetworkTelemetry()
         self.speed_tester = SpeedTestEngine()
         self.router_ai = RouterAIEngine()
+        self.updater = AutoUpdater()
         self._pill_process: Optional[subprocess.Popen] = None
         self._window = None
         self._router_window = None
@@ -171,6 +173,27 @@ class NetGuardianBridge:
             "success": success,
             "message": f"Successfully tagged {ip} as '{name}' ({model})."
         }
+
+    def check_for_updates(self) -> Dict[str, Any]:
+        """Checks if an in-app update is available."""
+        return self.updater.check_for_updates()
+
+    def apply_update(self) -> Dict[str, Any]:
+        """Applies update and restarts NetGuardian automatically."""
+        res = self.updater.apply_update_and_restart()
+        if res.get("restarting"):
+            import threading
+            def exit_soon():
+                import time
+                time.sleep(1.0)
+                if self._window:
+                    try:
+                        self._window.destroy()
+                    except Exception:
+                        pass
+                os._exit(0)
+            threading.Thread(target=exit_soon, daemon=True).start()
+        return res
 
     def shutdown(self):
         self.telemetry.stop()

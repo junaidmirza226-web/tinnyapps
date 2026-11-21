@@ -24,6 +24,10 @@
       </div>
 
       <div class="top-actions">
+        <button class="btn-ghost" id="btn-check-update" onclick="handleCheckUpdates()" title="Check for in-app updates" style="font-size: 11px; padding: 4px 8px; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; color: #94a3b8; display: flex; align-items: center; gap: 4px; cursor: pointer;">
+          <span id="update-indicator-dot" class="dot dot-green" style="display:inline-block;"></span>
+          <span id="update-status-text">v1.2.0</span>
+        </button>
         <button class="btn-boost" id="btn-open-speedtest" style="background: linear-gradient(135deg, #0284c7, #2563eb);">
           <span class="icon">🚀</span> Speed Test
         </button>
@@ -35,6 +39,21 @@
         </button>
       </div>
     </header>
+
+    <!-- In-App Auto-Update Banner -->
+    <div id="update-available-banner" class="warning-banner hidden" style="background: rgba(14, 165, 233, 0.12); border-color: rgba(14, 165, 233, 0.35); margin-bottom: 12px;">
+      <div class="warning-content">
+        <span class="warning-icon">⚡</span>
+        <div>
+          <strong id="update-banner-title" class="warning-heading" style="color: #38bdf8;">New Update Ready to Install!</strong>
+          <span id="update-banner-msg" class="warning-detail" style="color: #bae6fd;">A new version of NetGuardian is ready. Click below to self-update and restart automatically.</span>
+        </div>
+      </div>
+      <div class="warning-actions">
+        <button id="btn-apply-update" onclick="handleApplyUpdate()" class="btn-boost" style="background: linear-gradient(135deg, #0284c7, #2563eb); font-size: 11px; padding: 6px 12px; cursor: pointer;">🚀 1-Click Update & Restart</button>
+        <button onclick="dismissUpdateBanner()" class="btn-ghost">✕</button>
+      </div>
+    </div>
 
     <!-- Airtime Contention Warning Banner (Auto Process Guard) -->
     <div id="traffic-warning-box" class="warning-banner hidden">

@@ -23,6 +23,7 @@ function initNetGuardian() {
   setupEventListeners();
   loadInitialDevices();
   startRealtimeLoop();
+  setTimeout(() => handleCheckUpdates(false), 2500);
 }
 
 function setupEventListeners() {
@@ -503,5 +504,59 @@ window.executeSpeedTest = async function() {
   } finally {
     btn.disabled = false;
     btn.innerText = "🔄 Retest Speed";
+  }
+};
+
+// In-App Auto-Updater Handlers
+window.handleCheckUpdates = async function(manual = false) {
+  const dot = document.getElementById("update-indicator-dot");
+  const text = document.getElementById("update-status-text");
+  if (!window.pywebview?.api) return;
+
+  try {
+    const res = await window.pywebview.api.check_for_updates();
+    if (res && res.has_update) {
+      if (dot) dot.className = "dot dot-cyan";
+      if (text) text.innerText = "Update Ready";
+      const titleEl = document.getElementById("update-banner-title");
+      const msgEl = document.getElementById("update-banner-msg");
+      if (titleEl) titleEl.innerText = `⚡ NetGuardian Update Available (${res.latest_version})`;
+      if (msgEl) msgEl.innerText = res.message || "A new update is ready. Click below to install and restart seamlessly.";
+      document.getElementById("update-available-banner")?.classList.remove("hidden");
+    } else {
+      if (dot) dot.className = "dot dot-green";
+      if (text) text.innerText = res.current_version ? `v${res.current_version}` : "v1.2.0";
+      if (manual) showFeedback("NetGuardian is already up to date!");
+    }
+  } catch (e) {
+    console.error("Check update error:", e);
+  }
+};
+
+window.dismissUpdateBanner = function() {
+  document.getElementById("update-available-banner")?.classList.add("hidden");
+};
+
+window.handleApplyUpdate = async function() {
+  const btn = document.getElementById("btn-apply-update");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = "⏳ Applying Update & Restarting...";
+  }
+  showFeedback("🚀 Applying update... NetGuardian will restart in 2 seconds.");
+
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.apply_update();
+      if (!res.success && res.error) {
+        showFeedback(`Update notice: ${res.error}`);
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = "🚀 1-Click Update & Restart";
+        }
+      }
+    } catch (e) {
+      showFeedback(`Update failed: ${e}`);
+    }
   }
 };
