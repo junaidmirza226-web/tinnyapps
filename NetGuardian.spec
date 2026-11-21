@@ -29,6 +29,7 @@ a = Analysis(
         'core.process_monitor',
         'core.config',
         'core.speed_test',
+        'core.router_ai',
         'widget.floating_pill',
     ],
     hookspath=[],

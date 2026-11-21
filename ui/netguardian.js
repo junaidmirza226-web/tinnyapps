@@ -295,6 +295,7 @@ async function loadInitialDevices(sweepNow = false) {
         <div class="device-right-actions">
           <span class="device-tag ${tagClass}">${tagText}</span>
           ${showTagBtn ? `<button class="btn-tag-device" onclick="openTagModal('${escapeHtml(d.ip)}', '${escapeHtml(d.name || "")}', '${escapeHtml(d.model || "")}', '${escapeHtml(d.mac || "")}')">✏️ Tag Model</button>` : ""}
+          ${(!d.is_self && !d.is_gateway && d.mac && d.mac !== "--") ? `<button class="btn-kick-device" onclick="kickDevice('${escapeHtml(d.ip)}', '${escapeHtml(d.mac)}', '${escapeHtml(d.name || "Device")}')" title="Block this device from your Wi-Fi">🚫 Block</button>` : ""}
         </div>
       `;
       container.appendChild(row);
@@ -342,6 +343,27 @@ window.saveDeviceTag = async function() {
   }
 };
 
+window.kickDevice = async function(ip, mac, name) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(mac);
+    }
+  } catch (e) {}
+
+  showFeedback(`📋 Copied MAC (${mac}) to clipboard! Opening In-App Router Console to Block List...`);
+
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.block_device(mac, ip);
+      if (res && res.message) {
+        showFeedback(res.message);
+      }
+    } catch (err) {
+      console.error("Block device error:", err);
+    }
+  }
+};
+
 async function handleSpeedBoost() {
   const btn = document.getElementById("btn-master-boost");
   btn.innerText = "⚡ Boosting...";
@@ -369,8 +391,13 @@ async function handleFlushDns() {
 }
 
 async function handleOpenRouter() {
-  await window.pywebview.api.open_router_admin();
-  showFeedback("Opening router gateway portal in default browser...");
+  showFeedback("Opening In-App Router Console...");
+  if (window.pywebview?.api) {
+    const res = await window.pywebview.api.open_router_admin();
+    if (res && res.in_app) {
+      showFeedback(`In-App Router Console opened for ${res.url}`);
+    }
+  }
 }
 
 async function handleTerminateHog() {

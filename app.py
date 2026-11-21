@@ -18,13 +18,16 @@ from core.network_telemetry import NetworkTelemetry
 from core.wlan_engine import WlanEngine
 from core.process_monitor import ProcessMonitor
 from core.speed_test import SpeedTestEngine
+from core.router_ai import RouterAIEngine
 
 class NetGuardianBridge:
     def __init__(self):
         self.telemetry = NetworkTelemetry()
         self.speed_tester = SpeedTestEngine()
+        self.router_ai = RouterAIEngine()
         self._pill_process: Optional[subprocess.Popen] = None
         self._window = None
+        self._router_window = None
 
     def set_window(self, window):
         self._window = window
@@ -77,12 +80,68 @@ class NetGuardianBridge:
         """Terminates an airtime-contention background process."""
         return ProcessMonitor.terminate_app(app_name)
 
-    def open_router_admin(self) -> bool:
-        """Opens the router gateway portal in default browser."""
+    def open_router_admin(self, target_url: Optional[str] = None) -> Dict[str, Any]:
+        """Opens the router gateway portal in a dedicated in-app window instead of external browser."""
         gw = self.telemetry.gateway_ip or "192.168.100.1"
-        url = f"http://{gw}"
-        webbrowser.open(url)
-        return True
+        url = target_url if target_url else f"http://{gw}"
+        try:
+            if hasattr(self, "_router_window") and self._router_window:
+                try:
+                    self._router_window.show()
+                    self._router_window.restore()
+                    return {"success": True, "url": url, "in_app": True, "status": "focused"}
+                except Exception:
+                    self._router_window = None
+
+            self._router_window = webview.create_window(
+                title=f"NetGuardian - Router Control Center ({gw})",
+                url=url,
+                width=1060,
+                height=720,
+                resizable=True,
+                background_color="#080c14"
+            )
+            return {"success": True, "url": url, "in_app": True, "status": "opened"}
+        except Exception as e:
+            webbrowser.open(url)
+            return {"success": True, "url": url, "in_app": False, "note": str(e)}
+
+    def block_device(self, mac: str, ip: str) -> Dict[str, Any]:
+        """
+        Device Control Bridge:
+        Copies device hardware address (MAC) to clipboard and launches the In-App Router Console
+        directly to the router's access control / MAC filtering page.
+        """
+        # Try native Win32 clipboard copy
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            if user32.OpenClipboard(0):
+                user32.EmptyClipboard()
+                data = mac.strip().encode("utf-16-le") + b"\x00\x00"
+                h_mem = kernel32.GlobalAlloc(0x0042, len(data))
+                if h_mem:
+                    ptr = kernel32.GlobalLock(h_mem)
+                    if ptr:
+                        ctypes.memmove(ptr, data, len(data))
+                        kernel32.GlobalUnlock(h_mem)
+                        user32.SetClipboardData(13, h_mem)
+                user32.CloseClipboard()
+        except Exception:
+            pass
+
+        gw = self.telemetry.gateway_ip or "192.168.100.1"
+        target_url = self.router_ai.get_mac_filter_url(gw)
+        self.open_router_admin(target_url)
+
+        return {
+            "success": True,
+            "mac": mac,
+            "ip": ip,
+            "url": target_url,
+            "message": f"Copied {mac} to clipboard! Opening In-App Router Security."
+        }
 
     def launch_floating_pill(self) -> Dict[str, Any]:
         """Launches the desktop floating pill HUD and minimizes dashboard."""
