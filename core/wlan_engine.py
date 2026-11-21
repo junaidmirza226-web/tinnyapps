@@ -178,7 +178,17 @@ class WlanEngine:
     @staticmethod
     def _query_netsh_fallback() -> Dict[str, Any]:
         try:
-            res = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True, text=True, timeout=3)
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            res = subprocess.run(
+                ["netsh", "wlan", "show", "interfaces"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                startupinfo=startupinfo,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
             out = res.stdout
             if "State" in out and "connected" in out.lower():
                 ssid_match = re.search(r"SSID\s*:\s*(.+)", out)

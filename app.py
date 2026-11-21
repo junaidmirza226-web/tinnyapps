@@ -77,12 +77,24 @@ class NetGuardianBridge:
             self._pill_process = None
             return {"active": False, "message": "Floating speed pill closed."}
         else:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
             if getattr(sys, "frozen", False):
-                self._pill_process = subprocess.Popen([sys.executable, "--pill"])
+                self._pill_process = subprocess.Popen(
+                    [sys.executable, "--pill"],
+                    startupinfo=startupinfo,
+                    creationflags=subprocess.CREATE_NO_WINDOW
+                )
             else:
                 base_dir = os.path.dirname(os.path.abspath(__file__))
                 pill_script = os.path.join(base_dir, "widget", "floating_pill.py")
-                self._pill_process = subprocess.Popen([sys.executable, pill_script], cwd=base_dir)
+                self._pill_process = subprocess.Popen(
+                    [sys.executable, pill_script],
+                    cwd=base_dir,
+                    startupinfo=startupinfo,
+                    creationflags=subprocess.CREATE_NO_WINDOW
+                )
             return {"active": True, "message": "Floating speed pill launched on desktop."}
 
     def tag_device(self, ip: str, name: str, model: str, dev_type: str = "phone") -> Dict[str, Any]:

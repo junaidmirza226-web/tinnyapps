@@ -494,18 +494,46 @@ class NetworkTelemetry:
 
     @staticmethod
     def flush_dns() -> Dict[str, Any]:
-        """Flushes the Windows DNS resolver cache."""
+        """Flushes the Windows DNS resolver cache using native Win32 API."""
         try:
-            res = subprocess.run(["ipconfig", "/flushdns"], capture_output=True, text=True, timeout=5)
+            dnsapi = ctypes.windll.dnsapi
+            if hasattr(dnsapi, "DnsFlushResolverCache") and dnsapi.DnsFlushResolverCache():
+                return {"success": True, "message": "Successfully flushed the DNS Resolver Cache (Native Win32)."}
+        except Exception:
+            pass
+
+        # Silent fallback
+        try:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            res = subprocess.run(
+                ["ipconfig", "/flushdns"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                startupinfo=startupinfo,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
             return {"success": res.returncode == 0, "message": "Successfully flushed the DNS Resolver Cache." if res.returncode == 0 else res.stderr}
         except Exception as e:
             return {"success": False, "message": str(e)}
 
     @staticmethod
     def optimize_tcp_stack() -> Dict[str, Any]:
-        """Enables Windows TCP Auto-Tuning and clears congestion buffers."""
+        """Enables Windows TCP Auto-Tuning and clears congestion buffers silently."""
         try:
-            subprocess.run(["netsh", "int", "tcp", "set", "global", "autotuninglevel=normal"], capture_output=True, text=True)
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            subprocess.run(
+                ["netsh", "int", "tcp", "set", "global", "autotuninglevel=normal"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                startupinfo=startupinfo,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
             return {"success": True, "message": "TCP Auto-Tuning set to Normal (Maximum throughput)."}
         except Exception as e:
             return {"success": False, "message": str(e)}

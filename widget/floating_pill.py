@@ -119,12 +119,15 @@ class SpeedPillWidget:
             self.menu.grab_release()
 
     def _launch_dashboard(self):
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
         if getattr(sys, "frozen", False):
-            subprocess.Popen([sys.executable])
+            subprocess.Popen([sys.executable], startupinfo=startupinfo, creationflags=subprocess.CREATE_NO_WINDOW)
         else:
             base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             main_py = os.path.join(base_dir, "app.py")
-            subprocess.Popen([sys.executable, main_py], cwd=base_dir)
+            subprocess.Popen([sys.executable, main_py], cwd=base_dir, startupinfo=startupinfo, creationflags=subprocess.CREATE_NO_WINDOW)
 
     def _quick_boost(self):
         self.telemetry.flush_dns()
