@@ -1,6 +1,8 @@
 # 📡 NetGuardian: Real-Time Internet, Router & Wi-Fi Speed Command Center
 
 > **100% Real Hardware Telemetry. Zero Placeholders. Zero Bloat.**
+>
+> 📖 **Full System Architecture & User Guide:** For an exhaustive breakdown of how every component works, user benefits, security protections, and architecture diagrams, see [SYSTEM_OVERVIEW.md](file:///c:/Users/junai/tinnyapps/SYSTEM_OVERVIEW.md).
 
 NetGuardian is an engineered Windows network command center built with native **Win32 CTypes APIs (`iphlpapi.dll`, `wlanapi.dll`)** and **Microsoft Edge WebView2**.
 
