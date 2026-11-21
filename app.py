@@ -234,12 +234,32 @@ def get_base_dir():
         return sys._MEIPASS
     return os.path.dirname(os.path.abspath(__file__))
 
+MAIN_MUTEX_NAME = "NetGuardian_Main_App_Singleton_Mutex"
+
+def enforce_main_single_instance():
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        mutex = kernel32.CreateMutexW(None, True, MAIN_MUTEX_NAME)
+        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            hwnd = user32.FindWindowW(None, "NetGuardian - Real-Time Internet, Router & Wi-Fi Command Center")
+            if hwnd:
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
+            sys.exit(0)
+        return mutex
+    except Exception:
+        return None
+
 def main():
     if "--pill" in sys.argv:
         from widget.floating_pill import SpeedPillWidget
         pill = SpeedPillWidget()
         pill.run()
         return
+
+    _main_mutex = enforce_main_single_instance()
 
     base_dir = get_base_dir()
     html_path = os.path.join(base_dir, "ui", "netguardian.html")

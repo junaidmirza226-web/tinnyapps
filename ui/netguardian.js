@@ -405,13 +405,10 @@ window.unblockDevice = async function(mac) {
   if (window.pywebview?.api) {
     try {
       const res = await window.pywebview.api.unblock_device(mac);
-      showFeedback(`✅ Device (${mac}) unblocked! (Note: If also blocked in your Huawei router hardware, remember to remove it in Router Filter).`);
+      showFeedback(`✅ Device (${mac}) unblocked!`);
       await loadInitialDevices();
     } catch (err) {
       console.error("Unblock error:", err);
-    }
-  }
-};
     }
   }
 };
