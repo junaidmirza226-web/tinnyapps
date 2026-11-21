@@ -28,6 +28,7 @@ a = Analysis(
         'core.wlan_engine',
         'core.process_monitor',
         'core.config',
+        'core.speed_test',
         'widget.floating_pill',
     ],
     hookspath=[],

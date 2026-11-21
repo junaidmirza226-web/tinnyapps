@@ -17,10 +17,12 @@ import webview
 from core.network_telemetry import NetworkTelemetry
 from core.wlan_engine import WlanEngine
 from core.process_monitor import ProcessMonitor
+from core.speed_test import SpeedTestEngine
 
 class NetGuardianBridge:
     def __init__(self):
         self.telemetry = NetworkTelemetry()
+        self.speed_tester = SpeedTestEngine()
         self._pill_process: Optional[subprocess.Popen] = None
         self._window = None
 
@@ -48,6 +50,14 @@ class NetGuardianBridge:
     def benchmark_dns(self) -> List[Dict[str, Any]]:
         """Runs live latency test against major public DNS servers."""
         return self.telemetry.benchmark_dns()
+
+    def run_speed_test(self) -> Dict[str, Any]:
+        """Executes a real-time internet speed test (ping, download, upload)."""
+        return self.speed_tester.run_test()
+
+    def get_speed_test_progress(self) -> Dict[str, Any]:
+        """Returns the real-time progress state of an active speed test."""
+        return self.speed_tester.get_progress()
 
     def execute_speed_boost(self) -> Dict[str, Any]:
         """Flushes DNS cache and sets TCP auto-tuning level to normal."""

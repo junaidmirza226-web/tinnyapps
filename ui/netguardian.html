@@ -24,6 +24,9 @@
       </div>
 
       <div class="top-actions">
+        <button class="btn-boost" id="btn-open-speedtest" style="background: linear-gradient(135deg, #0284c7, #2563eb);">
+          <span class="icon">🚀</span> Speed Test
+        </button>
         <button class="btn-boost" id="btn-master-boost">
           <span class="icon">⚡</span> 1-Click Speed Boost
         </button>
@@ -214,6 +217,59 @@
           <div class="modal-footer">
             <button onclick="closeTagModal()" class="btn-secondary">Cancel</button>
             <button onclick="saveDeviceTag()" class="btn-boost">💾 Save Tag</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Real-Time Internet Speed Test Modal -->
+      <div id="speedtest-modal" class="modal-overlay hidden">
+        <div class="modal-card speedtest-card" style="max-width: 540px;">
+          <div class="modal-header">
+            <div>
+              <span class="badge badge-cyan" style="font-size: 10px; margin-bottom: 4px; display: inline-block;">CLOUDFLARE EDGE</span>
+              <h3 style="margin: 0; font-size: 17px; color: #f8fafc;">🚀 Real-Time Internet Speed Test</h3>
+            </div>
+            <button onclick="closeSpeedTestModal()" class="btn-ghost">✕</button>
+          </div>
+
+          <div class="modal-body" style="padding: 16px 20px;">
+            <!-- Big 3 Metric Readouts -->
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 16px;">
+              <div style="background: rgba(15, 23, 42, 0.6); padding: 12px; border-radius: 8px; text-align: center; border: 1px solid rgba(255, 255, 255, 0.05);">
+                <span style="font-size: 11px; color: #94a3b8; display: block; font-weight: 600;">⚡ PING</span>
+                <strong id="st-ping-val" class="text-amber" style="font-size: 20px; display: block; margin-top: 4px;">-- ms</strong>
+              </div>
+              <div style="background: rgba(16, 185, 129, 0.08); padding: 12px; border-radius: 8px; text-align: center; border: 1px solid rgba(16, 185, 129, 0.2);">
+                <span style="font-size: 11px; color: #10b981; display: block; font-weight: 600;">⬇️ DOWNLOAD</span>
+                <strong id="st-dl-val" class="text-green" style="font-size: 20px; display: block; margin-top: 4px;">0.0 Mbps</strong>
+              </div>
+              <div style="background: rgba(6, 182, 212, 0.08); padding: 12px; border-radius: 8px; text-align: center; border: 1px solid rgba(6, 182, 212, 0.2);">
+                <span style="font-size: 11px; color: #06b6d4; display: block; font-weight: 600;">⬆️ UPLOAD</span>
+                <strong id="st-ul-val" class="text-cyan" style="font-size: 20px; display: block; margin-top: 4px;">0.0 Mbps</strong>
+              </div>
+            </div>
+
+            <!-- Live Progress Bar -->
+            <div style="margin-bottom: 14px;">
+              <div style="display: flex; justify-content: space-between; font-size: 12px; color: #cbd5e1; margin-bottom: 6px;">
+                <span id="st-status-text">Click "Start Test" to measure live edge throughput...</span>
+                <span id="st-percent-text" class="font-mono text-cyan" style="font-weight: bold;">0%</span>
+              </div>
+              <div class="progress-track" style="height: 7px; background: rgba(30, 41, 59, 0.8);">
+                <div id="st-progress-bar" class="progress-fill fill-cyan" style="width: 0%; transition: width 0.15s ease;"></div>
+              </div>
+            </div>
+
+            <!-- Smart Diagnosis Box -->
+            <div id="st-diagnosis-box" class="diagnosis-bar diagnosis-green hidden" style="margin-top: 10px; font-size: 12px;">
+              <span>💡</span>
+              <span id="st-diagnosis-text">--</span>
+            </div>
+          </div>
+
+          <div class="modal-footer" style="padding: 12px 20px;">
+            <button onclick="closeSpeedTestModal()" class="btn-secondary">Close</button>
+            <button id="btn-start-speedtest" onclick="executeSpeedTest()" class="btn-boost" style="background: linear-gradient(135deg, #0284c7, #2563eb);">🚀 Start Test</button>
           </div>
         </div>
       </div>

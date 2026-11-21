@@ -26,6 +26,9 @@ function initNetGuardian() {
 }
 
 function setupEventListeners() {
+  // Speed Test Modal
+  document.getElementById("btn-open-speedtest")?.addEventListener("click", () => openSpeedTestModal());
+
   // 1-Click Speed Boost
   document.getElementById("btn-master-boost")?.addEventListener("click", () => handleSpeedBoost());
 
@@ -399,3 +402,79 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
 }
+
+// --- Speed Test Modal & Progress Handlers ---
+window.openSpeedTestModal = function() {
+  document.getElementById("speedtest-modal")?.classList.remove("hidden");
+};
+
+window.closeSpeedTestModal = function() {
+  document.getElementById("speedtest-modal")?.classList.add("hidden");
+};
+
+let speedTestPoller = null;
+
+window.executeSpeedTest = async function() {
+  const btn = document.getElementById("btn-start-speedtest");
+  const pingVal = document.getElementById("st-ping-val");
+  const dlVal = document.getElementById("st-dl-val");
+  const ulVal = document.getElementById("st-ul-val");
+  const statusText = document.getElementById("st-status-text");
+  const percentText = document.getElementById("st-percent-text");
+  const progressBar = document.getElementById("st-progress-bar");
+  const diagBox = document.getElementById("st-diagnosis-box");
+  const diagText = document.getElementById("st-diagnosis-text");
+
+  if (!window.pywebview?.api) return;
+
+  btn.disabled = true;
+  btn.innerText = "⏳ Testing...";
+  diagBox?.classList.add("hidden");
+  pingVal.innerText = "-- ms";
+  dlVal.innerText = "0.0 Mbps";
+  ulVal.innerText = "0.0 Mbps";
+  progressBar.style.width = "5%";
+  percentText.innerText = "5%";
+  statusText.innerText = "Connecting to nearest Cloudflare edge node...";
+
+  // Poll progress every 150ms
+  speedTestPoller = setInterval(async () => {
+    try {
+      const p = await window.pywebview.api.get_speed_test_progress();
+      if (!p) return;
+      if (p.percent) {
+        progressBar.style.width = `${p.percent}%`;
+        percentText.innerText = `${p.percent}%`;
+      }
+      if (p.message) statusText.innerText = p.message;
+      if (p.ping_ms) pingVal.innerText = `${p.ping_ms} ms`;
+      if (p.current_dl_mbps) dlVal.innerText = `${p.current_dl_mbps} Mbps`;
+      if (p.current_ul_mbps) ulVal.innerText = `${p.current_ul_mbps} Mbps`;
+    } catch (e) {}
+  }, 150);
+
+  try {
+    const res = await window.pywebview.api.run_speed_test();
+    clearInterval(speedTestPoller);
+    if (res && res.success) {
+      pingVal.innerText = `${res.ping_ms} ms`;
+      dlVal.innerText = `${res.download_mbps} Mbps`;
+      ulVal.innerText = `${res.upload_mbps} Mbps`;
+      progressBar.style.width = "100%";
+      percentText.innerText = "100%";
+      statusText.innerText = "Test Complete!";
+      if (res.diagnosis && diagBox && diagText) {
+        diagText.innerText = res.diagnosis;
+        diagBox.classList.remove("hidden");
+      }
+    } else {
+      statusText.innerText = res?.error || "Speed test failed.";
+    }
+  } catch (err) {
+    clearInterval(speedTestPoller);
+    statusText.innerText = "Error running speed test.";
+  } finally {
+    btn.disabled = false;
+    btn.innerText = "🔄 Retest Speed";
+  }
+};
