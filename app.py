@@ -194,13 +194,13 @@ class NetGuardianBridge:
 
         return {"active": True, "message": "Floating speed pill active on desktop. Dashboard minimized."}
 
-    def tag_device(self, ip: str, name: str, model: str, dev_type: str = "phone") -> Dict[str, Any]:
+    def tag_device(self, ip: str, name: str, model: str, dev_type: str = "phone", mac: str = "") -> Dict[str, Any]:
         """Saves a personalized name and model for a connected device in config.json."""
         from core.config import tag_device
-        success = tag_device(ip, name, model, dev_type)
+        success = tag_device(ip, name, model, dev_type, mac=mac)
         return {
             "success": success,
-            "message": f"Successfully tagged {ip} as '{name}' ({model})."
+            "message": f"Successfully tagged {name} ({model})."
         }
 
     def check_for_updates(self) -> Dict[str, Any]:

@@ -295,6 +295,16 @@ async function loadInitialDevices(sweepNow = false) {
         tagText = "🟡 Untagged / New";
       }
 
+      // Router Origin Badge (Huawei Main vs Tenda Sub-Router)
+      const isTenda = (d.router_origin && d.router_origin.toLowerCase().includes("tenda")) || (d.ip && d.ip.startsWith("192.168.0."));
+      const originTag = isTenda 
+        ? `<span class="device-tag tag-subrouter">📡 Tenda Sub-Router</span>` 
+        : `<span class="device-tag tag-mainrouter">🌐 Huawei Main</span>`;
+
+      const statusTag = d.is_online !== false
+        ? `<span class="device-status-badge status-online">🟢 Active</span>`
+        : `<span class="device-status-badge status-linked">📡 Linked</span>`;
+
       const showTagBtn = !d.is_self;
 
       row.innerHTML = `
@@ -307,7 +317,9 @@ async function loadInitialDevices(sweepNow = false) {
           </div>
         </div>
         <div class="device-right-actions">
+          ${originTag}
           <span class="device-tag ${tagClass}">${tagText}</span>
+          ${statusTag}
           ${d.is_blocked ? `<span class="device-tag tag-blocked" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239,68,68,0.4);">BLOCKED</span>` : ""}
           ${showTagBtn ? `<button class="btn-tag-device" onclick="openTagModal('${escapeHtml(d.ip)}', '${escapeHtml(d.name || "")}', '${escapeHtml(d.model || "")}', '${escapeHtml(d.mac || "")}')">${d.is_tagged ? "✏️ Tag Model" : "🏷️ Tag Family"}</button>` : ""}
           ${(!d.is_self && !d.is_gateway && d.mac && d.mac !== "--") ? 
@@ -332,7 +344,9 @@ async function loadInitialDevices(sweepNow = false) {
 // Modal Handlers for Device Tagging
 window.openTagModal = function(ip, currentName, currentModel, mac) {
   document.getElementById("tag-ip").value = ip;
-  document.getElementById("tag-ip-display").innerText = `${ip} (${mac})`;
+  const tagMacEl = document.getElementById("tag-mac");
+  if (tagMacEl) tagMacEl.value = mac || "";
+  document.getElementById("tag-ip-display").innerText = `${ip} (${mac || "--"})`;
   document.getElementById("tag-name-input").value = currentName || "My Phone";
   document.getElementById("tag-model-input").value = currentModel || "Vivo / Android";
   document.getElementById("tag-modal")?.classList.remove("hidden");
@@ -349,13 +363,14 @@ window.applyPreset = function(name, model) {
 
 window.saveDeviceTag = async function() {
   const ip = document.getElementById("tag-ip").value;
+  const mac = document.getElementById("tag-mac")?.value || "";
   const name = document.getElementById("tag-name-input").value.trim();
   const model = document.getElementById("tag-model-input").value.trim();
 
-  if (!ip || !name) return;
+  if (!name) return;
 
   if (window.pywebview?.api) {
-    const res = await window.pywebview.api.tag_device(ip, name, model, "phone");
+    const res = await window.pywebview.api.tag_device(ip, name, model, "phone", mac);
     showFeedback(res.message);
     closeTagModal();
     loadInitialDevices();

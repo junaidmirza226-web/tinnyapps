@@ -5,6 +5,7 @@ Stores preferences, gateway targets, widget positioning, and personalized device
 
 import os
 import json
+import time
 from typing import Dict, Any
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -47,6 +48,37 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "name": "My Mobile Phone",
             "model": "Smartphone (Android / Vivo)",
             "type": "phone"
+        },
+        "192.168.0.103": {
+            "name": "RealMe GT6",
+            "model": "Smartphone (RealMe GT Series)",
+            "type": "phone"
+        }
+    },
+    "household_devices": {
+        "c8:3a:35:30:1c:28": {
+            "mac": "c8:3a:35:30:1c:28",
+            "ip": "192.168.100.4",
+            "name": "Tenda Sub-Router (WAN Link)",
+            "model": "Tenda Wireless-N Router",
+            "type": "router",
+            "router_origin": "Tenda Sub-Router (WAN Link)"
+        },
+        "72:ad:08:ae:f5:d5": {
+            "mac": "72:ad:08:ae:f5:d5",
+            "ip": "192.168.0.103",
+            "name": "RealMe GT6",
+            "model": "Smartphone (RealMe GT Series)",
+            "type": "phone",
+            "router_origin": "Tenda Sub-Router"
+        },
+        "4a:55:7d:20:ca:4b": {
+            "mac": "4a:55:7d:20:ca:4b",
+            "ip": "192.168.100.10",
+            "name": "My Mobile Phone",
+            "model": "Smartphone (Android / Vivo)",
+            "type": "phone",
+            "router_origin": "Huawei Main Router"
         }
     },
     "router_info": {
@@ -95,15 +127,60 @@ def save_config(cfg: Dict[str, Any]) -> bool:
     except Exception:
         return False
 
-def tag_device(ip: str, name: str, model: str, dev_type: str = "phone") -> bool:
+def update_household_device(mac: str, ip: str, name: str, model: str, dev_type: str, router_origin: str) -> bool:
+    """Stores all discovered devices across both subnets persistently."""
+    if not mac or mac == "--":
+        return False
+    cfg = load_config()
+    if "household_devices" not in cfg:
+        cfg["household_devices"] = {}
+    clean_mac = mac.strip().lower().replace("-", ":")
+    existing = cfg["household_devices"].get(clean_mac, {})
+
+    # Check if user previously tagged this device by IP or MAC
+    tagged = cfg.get("tagged_devices", {})
+    custom_name = None
+    custom_model = None
+    if ip in tagged:
+        custom_name = tagged[ip].get("name")
+        custom_model = tagged[ip].get("model")
+    elif clean_mac in tagged:
+        custom_name = tagged[clean_mac].get("name")
+        custom_model = tagged[clean_mac].get("model")
+
+    cfg["household_devices"][clean_mac] = {
+        "mac": clean_mac,
+        "ip": ip,
+        "name": custom_name or existing.get("name") or name,
+        "model": custom_model or existing.get("model") or model,
+        "type": dev_type or existing.get("type") or "phone",
+        "router_origin": router_origin or existing.get("router_origin") or "Household Network",
+        "last_seen": int(time.time())
+    }
+    return save_config(cfg)
+
+def get_household_devices() -> Dict[str, Any]:
+    """Returns the persistent household registry of devices across both subnets."""
+    cfg = load_config()
+    return cfg.get("household_devices", {})
+
+def tag_device(ip: str, name: str, model: str, dev_type: str = "phone", mac: str = "") -> bool:
     cfg = load_config()
     if "tagged_devices" not in cfg:
         cfg["tagged_devices"] = {}
-    cfg["tagged_devices"][ip] = {
+    entry = {
         "name": name,
         "model": model,
         "type": dev_type
     }
+    if ip:
+        cfg["tagged_devices"][ip] = entry
+    if mac:
+        clean_mac = mac.strip().lower().replace("-", ":")
+        cfg["tagged_devices"][clean_mac] = entry
+        if "household_devices" in cfg and clean_mac in cfg["household_devices"]:
+            cfg["household_devices"][clean_mac]["name"] = name
+            cfg["household_devices"][clean_mac]["model"] = model
     return save_config(cfg)
 
 def get_router_info() -> Dict[str, Any]:

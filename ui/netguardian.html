@@ -195,7 +195,10 @@
         <section class="card devices-card">
           <div class="card-header">
             <div class="header-left">
-              <h2 class="card-title">Connected Devices Radar</h2>
+              <div>
+                <h2 class="card-title">Connected Devices Radar</h2>
+                <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;">Dual-Router Unified Radar (Huawei Main + Tenda Sub-Router)</div>
+              </div>
               <span id="devices-count-badge" class="badge badge-green">0 Devices</span>
             </div>
             <button class="btn-mini" id="btn-refresh-devices">Scan Now</button>
@@ -216,6 +219,7 @@
           </div>
           <div class="modal-body">
             <input type="hidden" id="tag-ip" />
+            <input type="hidden" id="tag-mac" />
             <div class="input-group">
               <label>Device IP & MAC:</label>
               <div id="tag-ip-display" class="font-mono text-cyan text-xs">--</div>

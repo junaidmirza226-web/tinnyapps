@@ -160,7 +160,7 @@ class MIB_IPNETTABLE(ctypes.Structure):
         ("table", MIB_IPNETROW * 1)
     ]
 
-from core.config import load_config, tag_device, is_device_blocked
+from core.config import load_config, tag_device, is_device_blocked, update_household_device, get_household_devices
 
 import winreg
 from concurrent.futures import ThreadPoolExecutor
@@ -639,6 +639,25 @@ class NetworkTelemetry:
                     model = "LAN Connected Hardware"
                     dev_type = "device"
 
+            if is_gateway:
+                router_origin = "Main Gateway (Huawei ONT)" if "100." in ip_str else "Sub-Router Gateway (Tenda)"
+            elif is_self:
+                router_origin = "This PC (Local)"
+            elif oui == "c8:3a:35" or "tenda" in name.lower():
+                router_origin = "Tenda Sub-Router (WAN Link)"
+            elif ip_str.startswith("192.168.100."):
+                router_origin = "Huawei Main Router"
+            elif ip_str.startswith("192.168.0."):
+                router_origin = "Tenda Sub-Router"
+            else:
+                router_origin = "Household Network"
+
+            if mac_str and mac_str != "--":
+                try:
+                    update_household_device(mac_str, ip_str, name, model, dev_type, router_origin)
+                except Exception:
+                    pass
+
             is_tagged = (ip_str in tagged) or (mac_str.lower() in tagged)
             devices.append({
                 "ip": ip_str,
@@ -646,11 +665,43 @@ class NetworkTelemetry:
                 "name": name,
                 "model": model,
                 "type": dev_type,
+                "router_origin": router_origin,
                 "is_gateway": is_gateway,
                 "is_self": is_self,
+                "is_online": True,
+                "status_text": "Online",
                 "is_blocked": is_device_blocked(mac_str),
                 "is_tagged": is_tagged
             })
+
+        # Merge persistent household registry (for devices connected to the other router)
+        try:
+            household = get_household_devices()
+            current_macs = {d["mac"].strip().lower().replace("-", ":") for d in devices if d.get("mac")}
+            for h_mac, h_info in household.items():
+                clean_hmac = h_mac.strip().lower().replace("-", ":")
+                if clean_hmac not in current_macs:
+                    h_name = h_info.get("name", "Connected Device")
+                    h_model = h_info.get("model", "Mobile / LAN Host")
+                    h_ip = h_info.get("ip", "--")
+                    h_type = h_info.get("type", "phone")
+                    h_origin = h_info.get("router_origin", "Tenda Sub-Router")
+                    devices.append({
+                        "ip": h_ip,
+                        "mac": clean_hmac,
+                        "name": h_name,
+                        "model": h_model,
+                        "type": h_type,
+                        "router_origin": h_origin,
+                        "is_gateway": False,
+                        "is_self": False,
+                        "is_online": False,
+                        "status_text": f"Linked via {h_origin.split(' ')[0]}",
+                        "is_blocked": is_device_blocked(clean_hmac),
+                        "is_tagged": True
+                    })
+        except Exception:
+            pass
 
         # Ensure This PC and Gateway are present
         if not any(d["is_self"] for d in devices):
