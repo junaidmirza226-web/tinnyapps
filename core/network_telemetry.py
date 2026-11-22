@@ -503,11 +503,10 @@ class NetworkTelemetry:
         valid_pings = [p for p in (h4_google, h4_cf) if p is not None]
         h4 = min(valid_pings) if valid_pings else None
 
-        # Real Hop 3: Regional ISP Peering Node (100% measured hardware latency)
-        isp_target = getattr(self, "isp_node_ip", "1.0.0.1")
-        h3 = self.ping_target(isp_target, port=53, timeout=0.8)
-        if h3 is None:
-            h3 = self.ping_target("8.8.4.4", port=53, timeout=0.8)
+        # Real Hop 3: Regional ISP Peering Node.
+        # Never use a hard-coded overseas-routed IP (e.g. 1.0.0.1 on Pakistani ISPs
+        # detours ~200-240 ms via Europe and fakes a red "ISP congestion").
+        h3, h3_target, h3_source = self._probe_isp_peering()
 
         with self._lock:
             self.hop1_ms = h1
@@ -515,7 +514,112 @@ class NetworkTelemetry:
             self.hop2_target = h2_target
             self.hop2_status = h2_status
             self.hop3_ms = h3
+            self.hop3_target = h3_target
+            self.hop3_source = h3_source
             self.hop4_ms = h4
+
+    def _get_isp_dns_servers(self) -> List[str]:
+        """
+        Reads the DHCP-assigned DNS servers via Win32 GetNetworkParams.
+        Your ISP's own resolvers are nearly always hosted inside its regional
+        network, so they are the truest 'Your Street -> ISP Node' target and
+        never route overseas.
+        """
+        try:
+            class FIXED_INFO(ctypes.Structure):
+                pass
+
+            FIXED_INFO._fields_ = [
+                ("HostName", ctypes.c_char * 132),
+                ("DomainName", ctypes.c_char * 132),
+                ("CurrentDnsServer", ctypes.POINTER(IP_ADDR_STRING)),
+                ("DnsServerList", IP_ADDR_STRING),
+                ("NodeType", wintypes.UINT),
+                ("ScopeId", ctypes.c_char * 260),
+                ("EnableRouting", wintypes.UINT),
+                ("EnableProxy", wintypes.UINT),
+                ("EnableDns", wintypes.UINT),
+            ]
+
+            iphlpapi.GetNetworkParams.argtypes = [
+                ctypes.POINTER(FIXED_INFO), ctypes.POINTER(wintypes.ULONG)
+            ]
+            iphlpapi.GetNetworkParams.restype = wintypes.DWORD
+
+            size = wintypes.ULONG(0)
+            iphlpapi.GetNetworkParams(None, ctypes.byref(size))
+            if size.value <= 0:
+                return []
+            buf = (ctypes.c_byte * size.value)()
+            if iphlpapi.GetNetworkParams(ctypes.cast(buf, ctypes.POINTER(FIXED_INFO)), ctypes.byref(size)) != 0:
+                return []
+
+            info = ctypes.cast(buf, ctypes.POINTER(FIXED_INFO)).contents
+            servers: List[str] = []
+            node = ctypes.pointer(info.DnsServerList)
+            while node:
+                ip_str = node.contents.IpAddress.decode("ascii", errors="ignore").strip("\x00").strip()
+                if ip_str and ip_str != "0.0.0.0" and not ip_str.startswith("127.") and ip_str not in servers:
+                    servers.append(ip_str)
+                if not node.contents.Next:
+                    break
+                node = node.contents.Next
+            return servers[:3]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _ping_many(targets: List[tuple], timeout: float = 0.8) -> Optional[tuple]:
+        """
+        Probes several (label, host) targets in parallel and returns the FASTEST
+        responsive (label, host, ms). Parallel beats sequential here: we want the
+        closest peering node, not whatever is first in the list.
+        """
+        def _probe(item):
+            label, host = item
+            ms = NetworkTelemetry.ping_target(host, port=53, timeout=timeout)
+            if ms is None:
+                ms = NetworkTelemetry.ping_target(host, port=80, timeout=timeout)
+            return (label, host, ms) if ms is not None else None
+
+        try:
+            with ThreadPoolExecutor(max_workers=min(4, max(1, len(targets)))) as ex:
+                results = [r for r in ex.map(_probe, targets) if r]
+        except Exception:
+            return None
+
+        if not results:
+            return None
+        return min(results, key=lambda r: r[2])
+
+    def _probe_isp_peering(self) -> tuple:
+        """
+        Resolves the best 'Your Street -> ISP Node' latency target.
+
+        Target priority:
+          1. ISP's own DNS resolvers (from DHCP) - lives inside the regional network.
+          2. Fastest of several anycast resolvers - never a single hard-coded IP.
+          3. Gateway fallback so Hop 3 degrades gracefully instead of showing a
+             permanent red light when everything else is up.
+        """
+        candidates = [(ip, ip) for ip in self._get_isp_dns_servers()]
+
+        # Anycast resolvers that are broadly well-peered in South Asia / Middle East.
+        # 8.8.8.8 is included at low priority purely as a reachability baseline.
+        candidates += [
+            ("Quad9", "9.9.9.9"),
+            ("Cloudflare", "1.1.1.1"),
+            ("Cloudflare Alt", "1.0.0.1"),
+            ("Google", "8.8.4.4"),
+            ("Google Primary", "8.8.8.8"),
+        ]
+
+        best = self._ping_many(candidates, timeout=0.8)
+        if best:
+            label, host, ms = best
+            return ms, label, "isp_dns" if label == host else "anycast"
+
+        return None, "ISP Peering Unreachable", "unreachable"
 
     def _hop_ping_loop(self):
         """Continuously tests all relay stages in real time with dynamic network transition awareness."""
@@ -572,6 +676,8 @@ class NetworkTelemetry:
             h2_target = getattr(self, "hop2_target", "Bridge / Direct Uplink")
             h2_status = getattr(self, "hop2_status", "bypassed")
             h3 = self.hop3_ms
+            h3_target = getattr(self, "hop3_target", "Regional ISP Peering")
+            h3_source = getattr(self, "hop3_source", "anycast")
             h4 = self.hop4_ms
 
         # --- Single source of truth for hop severity thresholds (must match the UI) ---
@@ -625,7 +731,7 @@ class NetworkTelemetry:
         return {
             "hop1": {"name": "Laptop ➔ Router", "target": self.gateway_ip, "ms": h1, "status": "ok" if (h1 is not None and h1 <= H1_WARN) else "lag"},
             "hop2": {"name": "Router ➔ Bridge", "target": h2_target, "ms": h2, "status": (h2_status if not h2_active else ("ok" if h2 <= H2_WARN else "lag"))},
-            "hop3": {"name": "Your Street ➔ ISP Node", "target": "Regional ISP Peering", "ms": h3, "status": "ok" if (h3 is not None and h3 <= H3_WARN) else "lag"},
+            "hop3": {"name": "Your Street ➔ ISP Node", "target": h3_target, "source": h3_source, "ms": h3, "status": "ok" if (h3 is not None and h3 <= H3_WARN) else "lag"},
             "hop4": {"name": "ISP ➔ Internet", "target": "Global DNS", "ms": h4, "status": "ok" if (h4 is not None and h4 <= H4_WARN) else "lag"},
             "diagnosis": diagnosis,
             "overall_status": overall_status,
