@@ -182,9 +182,11 @@ def test_sprint6_router_names():
     # -- ledger advertises DHCP support ------------------------------------
     for vendor in ("huawei", "tenda"):
         assert ADAPTER_STATUS[vendor]["dhcp_names"] is True
-        assert ADAPTER_STATUS[vendor]["verified"] is False, \
-            "must stay unverified: no real hardware test has run"
-    print("  ✅ Adapter ledger updated, still marked unverified (no real hardware test)")
+    # Huawei was probed on a real HS8145C5 in Sprint 9; Tenda has not been.
+    assert ADAPTER_STATUS["huawei"]["verified"] is True
+    assert ADAPTER_STATUS["tenda"]["verified"] is False, \
+        "Tenda must stay unverified until it is tested on real hardware"
+    print("  ✅ Adapter ledger accurate (Huawei verified, Tenda not yet)")
 
     # -- DHCP cache degrades safely ---------------------------------------
     state = get_dhcp_name_map("192.168.100.1")["state"]
@@ -332,6 +334,92 @@ def test_sprint8a_verdict():
     print("  ✅ No fabricated ping or 0.0 KB/s fallbacks remain")
 
 
+def test_sprint9_huawei_live():
+    log_pass("8. Sprint 9: Huawei HS8145C5 Live Device Models & Link Rates")
+    import base64 as _b64
+    import urllib.parse as _up
+    from core.router_client import (RouterClient, ADAPTER_STATUS,
+                                    decode_huawei_escapes)
+
+    BS = chr(92)  # a single backslash, kept out of the literals below
+
+    # -- \xNN escapes must decode, or every model shows as realme\x2dGT6 ----
+    assert decode_huawei_escapes("realme" + BS + "x2dGT6") == "realme-GT6"
+    assert decode_huawei_escapes("TECNO" + BS + "x2dSPARK") == "TECNO-SPARK"
+    assert decode_huawei_escapes(None) == ""
+    assert decode_huawei_escapes("bad" + BS + "xZZ") == "bad" + BS + "xZZ"
+    print("  OK hex-escaped hostnames decoded, malformed input survives")
+
+    lan = ("new USERDevice('Wireless Terminal-realme" + BS + "x2dGT6',"
+           "'192.168.100.23','1a:2b:3c:4d:5e:6f','1','0');"
+           "new USERDevice('Wireless Terminal-POCO" + BS + "x2dC85',"
+           "'192.168.100.31','de:ad:be:ef:00:11','1','0');")
+    devs = RouterClient._parse_huawei_lan_devices(lan)
+    names = {d["mac"]: d["name"] for d in devs}
+    assert names.get("1a:2b:3c:4d:5e:6f") == "realme-GT6", names
+    assert names.get("de:ad:be:ef:00:11") == "POCO-C85", names
+    assert all(BS + "x" not in n for n in names.values())
+    assert "Wireless Terminal-" not in str(devs)
+    print("  OK authoritative model names extracted and firmware prefix stripped")
+
+    assoc = ("new stAssociatedDevice('1','192.168.100.23','1a:2b:3c:4d:5e:6f',"
+             "866.7,6.0,172800,-52);")
+    rows = RouterClient._parse_huawei_associated(assoc)
+    assert len(rows) == 1, rows
+    assert rows[0]["rx_mbps"] == 866.7, rows[0]
+    assert rows[0]["tx_mbps"] == 6.0, rows[0]
+    assert rows[0]["rssi_dbm"] == -52.0, rows[0]
+    assert rows[0]["rx_mbps"] != 1.0, "the row id must never become a rate"
+    print("  OK live link rates + RSSI parsed, row-id bug guarded")
+
+    sparse = RouterClient._parse_huawei_associated(
+        "new stAssociatedDevice('9','192.168.100.9','aa:aa:aa:aa:aa:aa');")
+    assert sparse[0]["rx_mbps"] is None and sparse[0]["rssi_dbm"] is None, sparse
+    print("  OK missing values stay None, never 0")
+
+    class Fake(RouterClient):
+        def __init__(self):
+            super().__init__("192.168.100.1", username="admin",
+                             password="Secret123", vendor="huawei")
+            self.seen = {}
+
+        def _request(self, path, data=None, headers=None, method=None):
+            if path == "/asp/GetRandCount.asp" and data is None:
+                return 200, "tok42"
+            if path == "/login.cgi":
+                self.seen["form"] = _up.parse_qs(data.decode())
+                self.seen["headers"] = headers or {}
+                self._logged_in = True
+                return 200, "<html>Frame</html>"
+            if path == "/html/bbsp/common/GetLanUserDevInfo.asp":
+                return 200, "new USERDevice('a','1.2.3.4','1a:2b:3c:4d:5e:6f')"
+            return 404, ""
+
+    f = Fake()
+    res = f.login_huawei()
+    assert res["ok"], res
+    assert res.get("variant") == "login_cgi_base64", res
+    assert f.seen["form"]["PassWord"][0] == _b64.b64encode(b"Secret123").decode()
+    assert f.seen["form"]["x.X_HW_Token"][0] == "tok42"
+    assert "body:Language:english:id=-1" in f.seen["headers"].get("Cookie", "")
+    assert f.seen["headers"].get("Referer") == "http://192.168.100.1/"
+    print("  OK login uses POST /login.cgi with base64 password + token")
+
+    h = ADAPTER_STATUS["huawei"]
+    assert h["verified"] is True, "Huawei verified on real hardware"
+    assert h["per_device_link_rates"] is True
+    assert h["per_device_counters"] is False, \
+        "link rates are not byte counters - must stay honest"
+    assert ADAPTER_STATUS["tenda"]["verified"] is False
+    print("  OK ledger: Huawei verified for names/rates, byte counters honestly False")
+
+    js = open(os.path.join(WORKSPACE, "ui", "netguardian.js"), encoding="utf-8").read()
+    assert "renderDeviceLink" in js, "link renderer missing"
+    assert "Negotiated Wi-Fi link rate" in js, \
+        "a link rate must be labelled as such, not as KB/s"
+    print("  OK link rate labelled distinctly from byte throughput")
+
+
 def main():
     print("\n" + "#"*60)
     print("   NETGUARDIAN MULTI-PASS VERIFICATION RUNNER")
@@ -343,6 +431,7 @@ def main():
     test_sprint6_router_names()
     test_sprint7_simple_mode_and_login()
     test_sprint8a_verdict()
+    test_sprint9_huawei_live()
     print("\n" + "#"*60)
     print("   🎉 ALL VERIFICATION PASSES COMPLETED WITH ZERO ERRORS!")
     print("#"*60 + "\n")

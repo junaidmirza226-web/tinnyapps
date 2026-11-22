@@ -92,9 +92,15 @@ class MockRouter(RouterClient):
     def _request(self, path, data=None, headers=None, method=None):
         if "GetRandCount" in path and data is None:
             return 200, "tok123"
-        if "GetRandCount" in path:
+        # Sprint 9 moved the login POST to /login.cgi (verified on real
+        # hardware), so the fixture honours that endpoint. A successful login
+        # is confirmed by a readable protected page, exactly as the product does.
+        if path == "/login.cgi" or ("GetRandCount" in path and data is not None):
             self._logged_in = True
             return 200, "<html>Frame</html>"
+        if path == "/html/bbsp/common/GetLanUserDevInfo.asp":
+            return 200, ("new USERDevice('Phone','192.168.100.23',"
+                         "'1a:2b:3c:4d:5e:6f')") if self._logged_in else (200, "")
         if "macfilter" in path and method == "POST":
             self.writes.append(data)
             if self.honest:
@@ -180,7 +186,11 @@ t("192.168.100.99" in m2 and m2["192.168.100.99"]["friendly_name"] == "iPad-Air"
 print("\n=== 7. HONESTY LEDGER ===\n")
 for v in ("huawei", "tenda"):
     t(ADAPTER_STATUS[v]["dhcp_names"] is True, f"{v} advertises DHCP naming")
-for v in ADAPTER_STATUS:
+# Sprint 9 probed Huawei on a real HS8145C5, so it is now legitimately verified.
+# Tenda and UPnP remain unverified until they are tested on real hardware.
+t(ADAPTER_STATUS["huawei"]["verified"] is True,
+  "huawei is verified (probed on real HS8145C5 hardware in Sprint 9)")
+for v in ("tenda", "upnp_igd"):
     t(ADAPTER_STATUS[v]["verified"] is False,
       f"{v} still marked unverified (no real-hardware test yet)")
 

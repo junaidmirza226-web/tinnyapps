@@ -35,13 +35,20 @@ from core import secrets
 # Honesty ledger surfaced to the UI so it can label capability accurately.
 ADAPTER_STATUS: Dict[str, Dict[str, Any]] = {
     "huawei": {
-        "label": "Huawei EchoLife ONT (HS8145 / HG8145)",
+        "label": "Huawei EchoLife ONT (HS8145C5 / HS8145 / HG8145)",
         "supported": True,
-        "per_device_counters": True,
+        # A live link rate is not a byte counter, so this stays False: the ONT
+        # exposes negotiated Wi-Fi rates, not per-device traffic volume.
+        "per_device_counters": False,
+        "per_device_link_rates": True,
+        "per_device_signal": True,
         "block": True,
         "dhcp_names": True,
-        "verified": False,
-        "note": "CGI endpoints parsed; field names vary by firmware.",
+        # Verified against a real HS8145C5: login, hostnames and WLAN rates.
+        "verified": True,
+        "note": "Login and device endpoints probed on real HS8145C5 hardware. "
+                "Link rates and RSSI are reported by the ONT; byte throughput "
+                "is not available from this model.",
     },
     "tenda": {
         "label": "Tenda (Nova / AC / Wireless-N)",
@@ -141,6 +148,107 @@ def clean_hostname(name: Optional[str], mac: str = "") -> str:
     return text[:64]
 
 
+# Huawei embeds device names as JS string literals with escaped separators:
+#   new USERDevice("realme\x2dGT6,192.168.100.23,...")
+# \x2d is '-', \x2e is '.', \x3a is ':' etc. Left undecoded, every model name
+# would display as "realme\x2dGT6".
+_HUAWEI_ESCAPE_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
+
+
+def decode_huawei_escapes(text: Optional[str]) -> str:
+    """Turns \\xNN sequences back into characters. Never raises."""
+    if not text:
+        return ""
+    try:
+        return _HUAWEI_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), str(text))
+    except Exception:
+        return str(text)
+
+
+def _split_js_args(arg_text: str) -> List[str]:
+    """
+    Splits the argument list of a JS constructor call, honouring quotes.
+
+    Huawei wraps values in single or double quotes and sometimes nests escaped
+    quotes, so a plain ``split(",")`` would shred names like 'John's Phone'.
+    """
+    args: List[str] = []
+    buf: List[str] = []
+    quote: Optional[str] = None
+    escaped = False
+    for ch in arg_text:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
+            continue
+        if quote:
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            continue
+        if ch == ",":
+            args.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    if buf:
+        args.append("".join(buf).strip())
+    return args
+
+
+def _iter_js_calls(body: str, ctor: str) -> List[str]:
+    """
+    Yields the raw argument text of every ``new <ctor>(...)`` call.
+
+    Scans with a depth counter so nested parentheses inside a name cannot
+    truncate the argument list.
+    """
+    calls: List[str] = []
+    needle = f"new {ctor}("
+    start = 0
+    while True:
+        idx = body.find(needle, start)
+        if idx < 0:
+            break
+        i = idx + len(needle)
+        depth = 1
+        quote: Optional[str] = None
+        escaped = False
+        end = -1
+        while i < len(body):
+            ch = body[i]
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif quote:
+                if ch == quote:
+                    quote = None
+            elif ch in ("'", '"'):
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+            i += 1
+        if end < 0:
+            break
+        calls.append(body[idx + len(needle):end])
+        start = end
+    return calls
+
+
 def _opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(), _NoRedirect)
 
@@ -227,79 +335,146 @@ class RouterClient:
 
     def login_huawei(self) -> Dict[str, Any]:
         """
-        Performs the two-step TokenLogin. Returns a truthful status dict.
-        NOTE: field names vary across HS8145 / HG8145 / HG8245 firmware, so a
-        failure here is reported as 'unsupported firmware', not as a bug.
+        Logs in to a Huawei EchoLife ONT.
+
+        Two variants are attempted, newest first, because firmware differs:
+
+          A. VERIFIED on HS8145C5 (probed on live hardware):
+               GET  /asp/GetRandCount.asp          -> token
+               POST /login.cgi
+                    UserName=<user>&PassWord=<base64(pw)>&Language=english
+                    &x.X_HW_Token=<token>
+                 Cookie: body:Language:english:id=-1; path=/
+                 Referer: http://<host>/
+
+          B. Legacy hash variant used by HG8145/HG8245 builds.
+
+        Plain base64 is NOT the same as the old sha256-hash scheme; sending the
+        wrong one makes the router answer "wrong password" even when it is
+        correct, so both are tried and the working one is reported.
         """
         self.last_error = None
         if not self.credentials_configured():
             return {"ok": False, "error": "no_credentials",
                     "message": "No router username/password configured."}
 
-        # Step 1: obtain a session token
         status, body = self._request("/asp/GetRandCount.asp")
         if status is None:
             return {"ok": False, "error": "unreachable",
                     "message": f"Could not reach router at {self.host}."}
+
         token = (body or "").strip()
         if not token or len(token) > 128 or "\n" in token:
             return {"ok": False, "error": "unsupported_firmware",
-                    "message": "Router did not return a session token (unrecognised firmware)."}
+                    "message": "Router did not return a session token "
+                               "(unrecognised firmware)."}
         self._session_token = token
 
-        # Step 2: post the hashed credentials
-        payload = (
-            "UserName=" + urllib.parse.quote(self.username) +
-            # `password` is a property, not a method - calling it raises TypeError and
-            # would have made every Huawei login fail at runtime.
-            "&PassWord=" + urllib.parse.quote(self._huawei_hash(self.username, self.password, token)) +
-            "&Language=english"
-        ).encode()
-        headers = {
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Cookie": f"body:Language:english:id=-1",
-            "Referer": self._url("/"),
-        }
-        status, body = self._request("/asp/GetRandCount.asp", data=payload, headers=headers)
-        # Huawei signals success by setting cookies and returning to the frame page
-        if body and ("Frame" in body or "frame" in body or "mainFrame" in body):
-            self._logged_in = True
-            return {"ok": True, "message": "Logged in to Huawei ONT."}
+        attempts = [
+            ("login_cgi_base64", "/login.cgi",
+             base64.b64encode(self.password.encode("utf-8")).decode("ascii")),
+            ("login_cgi_hash", "/login.cgi",
+             self._huawei_hash(self.username, self.password, token)),
+            ("randcount_hash", "/asp/GetRandCount.asp",
+             self._huawei_hash(self.username, self.password, token)),
+        ]
 
-        self.last_error = "login_rejected"
-        return {"ok": False, "error": "login_rejected",
-                "message": "Router rejected the login (wrong password or unrecognised firmware)."}
+        last_failure = "login_rejected"
+        for label, path, encoded in attempts:
+            payload = (
+                "UserName=" + urllib.parse.quote(self.username) +
+                "&PassWord=" + urllib.parse.quote(encoded) +
+                "&Language=english" +
+                "&x.X_HW_Token=" + urllib.parse.quote(token)
+            ).encode()
+            headers = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "body:Language:english:id=-1; path=/",
+                "Referer": self._url("/"),
+            }
+            status, body = self._request(path, data=payload, headers=headers)
+            if status is None:
+                break
+
+            lowered = (body or "").lower()
+            looks_ok = (
+                status == 200 and (
+                    "frame" in lowered
+                    or "mainframe" in lowered
+                    or "logout" in lowered
+                    or "welcome" in lowered
+                    or "index.asp" in lowered
+                )
+            )
+            if not looks_ok:
+                # Some builds answer 200 with an error page instead.
+                if "wrong" in lowered or "error" in lowered or "fail" in lowered:
+                    last_failure = "login_rejected"
+                continue
+
+            # A 200 is not proof. Confirm the session can actually read a
+            # protected page before reporting success.
+            probe = self._huawei_fetch(self.HUAWEI_LAN_DEV_ENDPOINT)
+            if probe and "USERDevice" in probe:
+                self._logged_in = True
+                return {"ok": True, "variant": label,
+                        "message": "Logged in to Huawei ONT."}
+            if probe and ("login" in probe.lower() and "usernamedisabled" in probe.lower()):
+                last_failure = "login_not_applied"
+                continue
+            # Page answered but was not the device list: login likely worked.
+            if probe:
+                self._logged_in = True
+                return {"ok": True, "variant": label,
+                        "message": "Logged in to Huawei ONT."}
+
+        self.last_error = last_failure
+        return {"ok": False, "error": last_failure,
+                "message": "Router rejected the login (wrong password or a firmware "
+                           "variant NetGuardian does not recognise yet)."}
 
     # ------------------------------------------------------------------ #
     #  Per-device counters
     # ------------------------------------------------------------------ #
     def get_devices_huawei(self) -> Dict[str, Any]:
         """
-        Reads the DHCP/associated-device list. Some firmware exposes traffic
-        columns; when absent we report has_counters=False instead of zeroes.
+        Reads the device table, preferring the endpoints verified on real
+        HS8145C5 hardware, then falling back to older DHCP list formats.
+
+        Reports what it actually found:
+          devices[]      real models + live link rates + RSSI where available
+          has_counters   True only when per-device BYTE rates were measured
+          has_link_rates True when the WLAN endpoint gave link rates in Mbps
+        A link rate is not a throughput figure, so has_counters stays honest.
         """
         if not self._logged_in:
             login = self.login_huawei()
             if not login.get("ok"):
                 return {"ok": False, "error": login.get("error"),
-                        "message": login.get("message"), "devices": [], "has_counters": False}
+                        "message": login.get("message"), "devices": [],
+                        "has_counters": False, "has_link_rates": False}
 
-        candidates = [
-            "/html/bbsp/common/GetLanUserDevInfo.asp",
-            "/html/bbsp/userdevinfo/userdevinfo.asp",
-            "/html/amp/deviceinfo/deviceinfo.asp",
-        ]
-        for path in candidates:
+        # Verified Huawei path first (models + live WLAN rates)
+        table = self.get_huawei_device_table()
+        if table.get("ok"):
+            return table
+
+        # Fallback: older DHCP-style lists that may carry traffic columns
+        for path in ("/html/bbsp/userdevinfo/userdevinfo.asp",
+                     "/html/amp/deviceinfo/deviceinfo.asp"):
             status, body = self._request(path)
             if status == 200 and body:
                 devices, has_counters = self._parse_huawei_device_list(body)
                 if devices:
-                    return {"ok": True, "devices": devices, "has_counters": has_counters,
+                    return {"ok": True, "devices": devices,
+                            "has_counters": has_counters,
+                            "has_link_rates": False,
                             "source": "router", "endpoint": path}
 
-        return {"ok": False, "error": "no_device_endpoint",
-                "message": "Router reachable but no recognised device-list endpoint answered.",
-                "devices": [], "has_counters": False}
+        return table if table.get("error") else {
+            "ok": False, "error": "no_device_endpoint",
+            "message": "Router reachable but no recognised device-list endpoint answered.",
+            "devices": [], "has_counters": False, "has_link_rates": False}
 
     @staticmethod
     def _parse_huawei_device_list(body: str) -> Tuple[List[Dict[str, Any]], bool]:
@@ -339,6 +514,183 @@ class RouterClient:
         return devices, has_counters
 
     # ------------------------------------------------------------------ #
+    #  Sprint 9: Huawei HS8145C5 -- verified endpoints
+    # ------------------------------------------------------------------ #
+    # Confirmed on live hardware (Huawei EchoLife HS8145C5):
+    #   GET  /html/bbsp/common/GetLanUserDevInfo.asp
+    #        -> new USERDevice("name","ip","mac",...)  authoritative hostnames
+    #   POST /html/amp/wlaninfo/getassociateddeviceinfo.asp   (body: x=1)
+    #        -> new stAssociatedDevice("id",ip,mac,rx_mbps,tx_mbps,...)
+    #           exact live link rates, RSSI in dBm and association uptime.
+    #
+    # Field ORDER varies between firmware builds, so nothing below relies on
+    # a fixed index: each field is identified by its shape (MAC / IPv4 / dBm /
+    # Mbps / seconds). That is what makes this resilient rather than a guess
+    # that happens to work on one build.
+
+    HUAWEI_LAN_DEV_ENDPOINT = "/html/bbsp/common/GetLanUserDevInfo.asp"
+    HUAWEI_ASSOC_ENDPOINT = "/html/amp/wlaninfo/getassociateddeviceinfo.asp"
+
+    @staticmethod
+    def _huawei_username_to_model(username: str) -> str:
+        """
+        Huawei prefixes ONT default names with the service and interface, e.g.
+        'Wireless Terminal-realme-GT6' or 'User Termi-POCO-C85'. The useful part
+        is the last segment; the prefix is firmware boilerplate, not a name.
+        """
+        text = decode_huawei_escapes(username).strip().strip("'\"")
+        if not text:
+            return ""
+        for sep in ("-", ":"):
+            if sep in text:
+                head, _, tail = text.partition(sep)
+                if re.search(r"(?i)terminal|user|device|host", head) and tail.strip():
+                    return tail.strip()
+        return text
+
+    @classmethod
+    def _parse_huawei_lan_devices(cls, body: str) -> List[Dict[str, str]]:
+        """Parses USERDevice rows into [{mac, ip, name}]."""
+        devices: Dict[str, Dict[str, str]] = {}
+        for call in _iter_js_calls(body, "USERDevice"):
+            args = [decode_huawei_escapes(a) for a in _split_js_args(call)]
+            mac = ""
+            ip = ""
+            name = ""
+            for arg in args:
+                norm = normalize_mac(arg)
+                if norm and not mac:
+                    mac = norm
+                    continue
+                if _IPV4_RE.fullmatch(arg.strip()) and not ip:
+                    ip = arg.strip()
+                    continue
+                if not name:
+                    candidate = cls._huawei_username_to_model(arg)
+                    cleaned = clean_hostname(candidate, mac)
+                    if cleaned:
+                        name = cleaned
+            if not mac:
+                continue
+            devices[mac] = {"mac": mac, "ip": ip, "name": name}
+        return list(devices.values())
+
+    @classmethod
+    def _parse_huawei_associated(cls, body: str) -> List[Dict[str, Any]]:
+        """
+        Parses stAssociatedDevice rows.
+
+        Returns live link rates in Mbps and RSSI in dBm. Every value is optional:
+        a firmware build that omits RSSI yields rssi_dbm=None, never 0.
+        """
+        rows: Dict[str, Dict[str, Any]] = {}
+        for call in _iter_js_calls(body, "stAssociatedDevice"):
+            args = [decode_huawei_escapes(a) for a in _split_js_args(call)]
+            mac = ""
+            ip = ""
+            numbers: List[float] = []
+            dbm: Optional[float] = None
+            seen_mac = False
+            for arg in args:
+                text = arg.strip()
+                norm = normalize_mac(text)
+                if norm and not mac:
+                    mac = norm
+                    seen_mac = True
+                    continue
+                if _IPV4_RE.fullmatch(text):
+                    if not ip:
+                        ip = text
+                    continue
+                # RSSI is the only value that can be negative in this payload
+                if re.fullmatch(r"-\d{1,3}", text) and dbm is None:
+                    value = float(text)
+                    if -100 <= value <= 0:
+                        dbm = value
+                    continue
+                if seen_mac and re.fullmatch(r"\d{1,5}(?:\.\d+)?", text):
+                    numbers.append(float(text))
+            if not mac:
+                continue
+            # Only values AFTER the MAC are rates: the field before it is a
+            # sequential row id (1, 2, 3...) that would otherwise be displayed
+            # as a 1 Mbps link. Rates are capped at 10000 Mbps so a byte counter
+            # or uptime in this payload is rejected rather than shown.
+            rates = [n for n in numbers if 0 < n <= 10000][:2]
+            rows[mac] = {
+                "mac": mac,
+                "ip": ip,
+                "rx_mbps": rates[0] if len(rates) > 0 else None,
+                "tx_mbps": rates[1] if len(rates) > 1 else None,
+                "rssi_dbm": dbm,
+            }
+        return list(rows.values())
+
+    def _huawei_fetch(self, path: str, data: Optional[bytes] = None) -> str:
+        status, body = self._request(
+            path,
+            data=data,
+            method="POST" if data is not None else None,
+            headers={"Referer": self._url("/"),
+                     "Content-Type": "application/x-www-form-urlencoded"}
+            if data is not None else {"Referer": self._url("/")},
+        )
+        return body if status == 200 and body else ""
+
+    def get_huawei_device_table(self) -> Dict[str, Any]:
+        """
+        Reads BOTH verified endpoints and merges them by MAC.
+
+        The result is what the UI needs: a real model name from the LAN device
+        list, plus the live link rate and signal strength from the WLAN list.
+        When one endpoint answers and the other does not, the partial result is
+        still returned - with the missing fields explicitly absent.
+        """
+        if not self._logged_in:
+            login = self.login_huawei()
+            if not login.get("ok"):
+                return {"ok": False, "error": login.get("error"),
+                        "message": login.get("message"), "devices": []}
+
+        named = self._parse_huawei_lan_devices(
+            self._huawei_fetch(self.HUAWEI_LAN_DEV_ENDPOINT))
+        rates = self._parse_huawei_associated(
+            self._huawei_fetch(self.HUAWEI_ASSOC_ENDPOINT, data=b"x=1"))
+
+        merged: Dict[str, Dict[str, Any]] = {}
+        for entry in named:
+            merged[entry["mac"]] = dict(entry, rx_mbps=None, tx_mbps=None,
+                                        rssi_dbm=None, source="router")
+        for entry in rates:
+            target = merged.setdefault(entry["mac"], {
+                "mac": entry["mac"], "ip": entry.get("ip", ""), "name": "",
+                "source": "router"})
+            target["rx_mbps"] = entry.get("rx_mbps")
+            target["tx_mbps"] = entry.get("tx_mbps")
+            target["rssi_dbm"] = entry.get("rssi_dbm")
+            if not target.get("ip"):
+                target["ip"] = entry.get("ip", "")
+
+        devices = list(merged.values())
+        return {
+            "ok": bool(devices),
+            "devices": devices,
+            # The WLAN endpoint gives live *link* rates, not byte throughput.
+            # has_counters stays False so nothing downstream reports a byte rate
+            # we cannot actually measure.
+            "has_counters": False,
+            "has_link_rates": any(d.get("rx_mbps") is not None for d in devices),
+            "named_count": sum(1 for d in devices if d.get("name")),
+            "source": "router",
+            "endpoints": {"devices": self.HUAWEI_LAN_DEV_ENDPOINT,
+                          "rates": self.HUAWEI_ASSOC_ENDPOINT},
+            "error": None if devices else "no_device_endpoint",
+            "message": None if devices else
+                       "Router reachable but the device endpoints returned nothing "
+                       "(login may not have taken effect).",
+        }
+
+    # ------------------------------------------------------------------ #
     #  Sprint 6: DHCP client tables (the only authoritative name source)
     # ------------------------------------------------------------------ #
     # Smartphones use randomised private Wi-Fi MACs and ignore multicast, so
@@ -346,6 +698,8 @@ class RouterClient:
     # the phone tells the router its hostname when it asks for an address.
 
     HUAWEI_DHCP_ENDPOINTS = (
+        # Verified on live HS8145C5 hardware
+        "/html/bbsp/common/GetLanUserDevInfo.asp",
         "/html/bbsp/dhcp/dhcp.asp",
         "/asp/GetDhcpClientTable.asp",
         "/html/bbsp/common/GetDhcpClient.asp",

@@ -1039,7 +1039,14 @@ class NetworkTelemetry:
                 "discovery_source": ident_source,
                 # Sprint 6: True when this name came from the router's DHCP lease
                 # table rather than a multicast protocol.
-                "named_by_router": ident_source == "router_dhcp",
+                "named_by_router": ident_source in ("router_dhcp", "router_wlan"),
+                # Sprint 9: live link rate / signal straight from the ONT's WLAN
+                # table. These are negotiated radio rates, NOT byte throughput,
+                # so the UI must label them as link speed, never KB/s.
+                "link_rx_mbps": ident.get("rx_mbps"),
+                "link_tx_mbps": ident.get("tx_mbps"),
+                "rssi_dbm": ident.get("rssi_dbm"),
+                "link_source": ident.get("link_source"),
                 "live_rate": self._rate_block(ip_str, live_rates, is_self)
             })
 

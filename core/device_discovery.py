@@ -502,6 +502,15 @@ def merge_router_names(identity: Dict[str, Dict[str, Any]],
         entry = merged.setdefault(ip, {})
         entry.setdefault("mac", mac)
 
+        # Sprint 9: carry the router's live link rate, signal strength and
+        # uptime through to the UI. These are real hardware readings from the
+        # ONT's WLAN table - not estimates. Missing values stay absent.
+        for key in ("rx_mbps", "tx_mbps", "rssi_dbm"):
+            if lease.get(key) is not None:
+                entry[key] = lease[key]
+        if lease.get("rx_mbps") is not None or lease.get("rssi_dbm") is not None:
+            entry["link_source"] = "router_wlan"
+
         if dhcp_name:
             existing = (entry.get("friendly_name") or "").strip()
             existing_sources = entry.get("sources") or []

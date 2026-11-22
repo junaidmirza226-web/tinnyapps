@@ -325,5 +325,33 @@ t(js.includes('kind === "wifi_tips"'), "wifi_tips remedy routes to real guidance
 t(js.includes('kind === "apps"'), "apps remedy scrolls to the busy-apps card");
 t(js.includes("toggleVerdictEvidence"), "'Why?' evidence toggle exists");
 
+
+// ===================================================================
+// Sprint 9: router-reported link rate + signal per device
+// ===================================================================
+console.log("\n=== DEVICE LINK RATE (Sprint 9) ===\n");
+
+eval([grab("renderDeviceLink")].join("\n"));
+
+let link = renderDeviceLink({ link_rx_mbps: 866.7, rssi_dbm: -52 });
+t(link.includes("867 Mbps") || link.includes("866"), "link rate rendered", link);
+t(link.includes("link"), "labelled as a LINK rate, so it is never read as KB/s");
+t(link.includes("-52 dBm"), "RSSI rendered in dBm");
+t(link.includes("▂▄▆█"), "strong signal (-52 dBm) shows four bars");
+
+link = renderDeviceLink({ link_rx_mbps: 1200, rssi_dbm: -61 });
+t(link.includes("1.2 Gbps"), "rates above 1000 Mbps shown in Gbps", link);
+t(link.includes("▂▄▆ ") && !link.includes("▂▄▆█"), "good signal (-61 dBm) shows three bars");
+
+link = renderDeviceLink({ link_rx_mbps: 144.0, rssi_dbm: -78 });
+t(link.includes("▂ "), "weak signal shows one bar", link);
+
+t(renderDeviceLink({}) === "", "no link data -> nothing rendered");
+t(renderDeviceLink({ link_rx_mbps: null, rssi_dbm: null }) === "",
+  "null values render nothing, never a fake rate");
+link = renderDeviceLink({ link_rx_mbps: 300 });
+t(link.includes("300 Mbps") && !link.includes("dBm"),
+  "rate without signal still renders (partial data)");
+
 console.log("\n" + (ok ? "ALL UI CHECKS PASSED" : "SOME CHECKS FAILED"));
 process.exit(ok ? 0 : 1);

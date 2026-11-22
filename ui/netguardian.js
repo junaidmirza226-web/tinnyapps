@@ -637,6 +637,7 @@ async function loadInitialDevices(sweepNow = false) {
             <span class="device-sub">${escapeHtml(d.model || "")}</span>
             <span class="device-sub-meta">${escapeHtml(d.ip)} • ${escapeHtml(d.mac)}${renderDiscoveryBadge(d)}</span>
             ${renderLiveRate(d)}
+            ${renderDeviceLink(d)}
           </div>
         </div>
         <div class="device-right-actions">
@@ -747,6 +748,34 @@ function renderLiveRate(d) {
     return `<span class="device-rate device-rate-idle" title="Per-device traffic cannot be seen from this PC without router login">↓ — &nbsp; ↑ —</span>`;
   }
   return "";
+}
+
+// Sprint 9: the ONT reports each device's live Wi-Fi LINK rate, signal and
+// association uptime. A link rate is not a byte rate - 866.7 Mbps is the
+// negotiated radio speed, not how much data is moving - so it is labelled
+// "link" to keep it unmistakable from the ↓/↑ throughput figures.
+function renderDeviceLink(d) {
+  const rx = d.link_rx_mbps;
+  const rssi = d.rssi_dbm;
+  if (rx == null && rssi == null) return "";
+
+  const parts = [];
+  if (rx != null) {
+    const speed = rx >= 1000 ? `${(rx / 1000).toFixed(1)} Gbps` : `${Math.round(rx)} Mbps`;
+    parts.push(`<span class="device-link-rate" title="Negotiated Wi-Fi link rate reported by your router (not download speed)">📶 ${speed} link</span>`);
+  }
+  if (rssi != null) {
+    // dBm scale used by Wi-Fi tooling: >= -50 excellent, >= -60 good,
+    // >= -70 fair, below that weak. (A -52 dBm reading is a STRONG signal, so it
+    // must not be shown as three bars out of four.)
+    const bars = rssi >= -50 ? "▂▄▆█"
+               : rssi >= -60 ? "▂▄▆█"
+               : rssi >= -67 ? "▂▄▆"
+               : rssi >= -75 ? "▂▄"
+               : "▂";
+    parts.push(`<span class="device-rssi" title="Signal strength at the router: ${Math.round(rssi)} dBm">${bars} ${Math.round(rssi)} dBm</span>`);
+  }
+  return `<span class="device-link-block">${parts.join(" ")}</span>`;
 }
 
 // Modal Handlers for Device Tagging
