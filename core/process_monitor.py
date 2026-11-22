@@ -16,6 +16,17 @@ from typing import Dict, List, Any, Optional
 
 iphlpapi = ctypes.WinDLL("iphlpapi.dll")
 kernel32 = ctypes.windll.kernel32
+ntdll = ctypes.windll.ntdll
+
+class IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
 
 # Win32 Structures for GetExtendedTcpTable
 class MIB_TCPROW_OWNER_PID(ctypes.Structure):
@@ -51,6 +62,8 @@ STREAMING_AND_HOG_APPS = [
 class ProcessMonitor:
     _cache_time: float = 0.0
     _cached_apps: List[Dict[str, Any]] = []
+    _prev_io_samples: Dict[int, Any] = {}
+    _suspended_pids: set = set()
 
     @staticmethod
     def _get_process_name(pid: int) -> str:
@@ -174,3 +187,149 @@ class ProcessMonitor:
             }
         except Exception as e:
             return {"success": False, "message": str(e)}
+
+    @classmethod
+    def get_top_bandwidth_apps(cls, limit: int = 5) -> List[Dict[str, Any]]:
+        """
+        Calculates real-time download and upload speeds for each active network process
+        using native Win32 GetProcessIoCounters.
+        """
+        now = time.perf_counter()
+        raw_apps = cls.get_active_network_apps()
+
+        results = []
+        for a in raw_apps:
+            pname = a["name"]
+            pids = a.get("pids", [])
+            total_dl_bytes_delta = 0.0
+            total_ul_bytes_delta = 0.0
+            active_pids = []
+            is_paused = any(p in cls._suspended_pids for p in pids)
+
+            for pid in pids:
+                # PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+                h = kernel32.OpenProcess(0x1000, False, pid)
+                if not h:
+                    continue
+                try:
+                    ioc = IO_COUNTERS()
+                    if kernel32.GetProcessIoCounters(h, ctypes.byref(ioc)):
+                        r_bytes = int(ioc.ReadTransferCount)
+                        w_bytes = int(ioc.WriteTransferCount)
+                        if pid in cls._prev_io_samples:
+                            t_prev, r_prev, w_prev = cls._prev_io_samples[pid]
+                            dt = max(0.1, now - t_prev)
+                            total_dl_bytes_delta += max(0, r_bytes - r_prev) / dt
+                            total_ul_bytes_delta += max(0, w_bytes - w_prev) / dt
+                        cls._prev_io_samples[pid] = (now, r_bytes, w_bytes)
+                        active_pids.append(pid)
+                finally:
+                    kernel32.CloseHandle(h)
+
+            dl_bps = 0.0 if is_paused else total_dl_bytes_delta
+            ul_bps = 0.0 if is_paused else total_ul_bytes_delta
+
+            icon = "🌐"
+            low_name = pname.lower()
+            if any(b in low_name for b in ["chrome", "edge", "firefox", "brave", "opera"]):
+                icon = "🌐"
+            elif any(g in low_name for g in ["steam", "epic", "riot", "game", "valorant"]):
+                icon = "🎮"
+            elif any(c in low_name for c in ["onedrive", "dropbox", "googledrive", "sync"]):
+                icon = "☁️"
+            elif any(p in low_name for p in ["antigravity", "python", "node", "code"]):
+                icon = "🤖"
+            elif any(t in low_name for t in ["torrent", "qbittorrent"]):
+                icon = "⚡"
+            elif any(s in low_name for s in ["system", "svchost", "spool"]):
+                icon = "⚙️"
+            else:
+                icon = "📦"
+
+            results.append({
+                "name": pname,
+                "icon": icon,
+                "pids": active_pids or pids,
+                "pid": active_pids[0] if active_pids else (pids[0] if pids else 0),
+                "connections": a.get("connections", 1),
+                "download_bps": round(dl_bps, 1),
+                "upload_bps": round(ul_bps, 1),
+                "download_formatted": cls.format_bytes(dl_bps),
+                "upload_formatted": cls.format_bytes(ul_bps),
+                "is_paused": is_paused,
+                "is_potential_hog": a.get("is_potential_hog", False)
+            })
+
+        # Sort: Paused first, then highest total bandwidth, then connection count
+        results.sort(key=lambda x: (x["is_paused"], x["download_bps"] + x["upload_bps"], x["connections"]), reverse=True)
+        return results[:limit]
+
+    @staticmethod
+    def format_bytes(bps: float) -> str:
+        if bps < 1024:
+            return f"{int(bps)} B/s"
+        elif bps < 1024 * 1024:
+            return f"{bps / 1024:.1f} KB/s"
+        else:
+            return f"{bps / (1024 * 1024):.2f} MB/s"
+
+    @classmethod
+    def pause_app(cls, app_name_or_pid: str) -> Dict[str, Any]:
+        """Freezes all process threads via NtSuspendProcess so bandwidth drops to 0 KB/s without closing the app."""
+        pids = []
+        target_name = str(app_name_or_pid)
+        if target_name.isdigit():
+            pids = [int(target_name)]
+        else:
+            apps = cls.get_active_network_apps()
+            for a in apps:
+                if a["name"].lower() == target_name.lower():
+                    pids = a.get("pids", [])
+                    break
+        if not pids:
+            return {"success": False, "message": f"Could not find running process '{app_name_or_pid}'."}
+
+        success_count = 0
+        for pid in pids:
+            # PROCESS_SUSPEND_RESUME = 0x0800
+            h = kernel32.OpenProcess(0x0800, False, pid)
+            if h:
+                st = ntdll.NtSuspendProcess(h)
+                kernel32.CloseHandle(h)
+                if st == 0:
+                    cls._suspended_pids.add(pid)
+                    success_count += 1
+
+        if success_count > 0:
+            return {"success": True, "message": f"⏸️ Paused {app_name_or_pid}. Bandwidth frozen to 0 KB/s."}
+        return {"success": False, "message": f"Unable to pause {app_name_or_pid} (Protected process or access denied)."}
+
+    @classmethod
+    def resume_app(cls, app_name_or_pid: str) -> Dict[str, Any]:
+        """Resumes a paused process via NtResumeProcess so it continues downloading seamlessly."""
+        pids = []
+        target_name = str(app_name_or_pid)
+        if target_name.isdigit():
+            pids = [int(target_name)]
+        else:
+            apps = cls.get_active_network_apps()
+            for a in apps:
+                if a["name"].lower() == target_name.lower():
+                    pids = a.get("pids", [])
+                    break
+        if not pids:
+            pids = list(cls._suspended_pids)
+
+        success_count = 0
+        for pid in pids:
+            h = kernel32.OpenProcess(0x0800, False, pid)
+            if h:
+                st = ntdll.NtResumeProcess(h)
+                kernel32.CloseHandle(h)
+                if st == 0:
+                    cls._suspended_pids.discard(pid)
+                    success_count += 1
+
+        if success_count > 0:
+            return {"success": True, "message": f"▶️ Resumed {app_name_or_pid}. Network connection restored."}
+        return {"success": False, "message": f"Unable to resume {app_name_or_pid}."}

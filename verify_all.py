@@ -86,6 +86,9 @@ def test_telemetry_live():
     print(f"  ✅ Relay Engine Live: Hop 1 ({stages['hop1']['target']}) = {stages['hop1']['ms']} ms | Status: {stages['overall_status']}")
     devs = telem.scan_connected_devices()
     print(f"  ✅ ARP Radar Live: {len(devs)} active network devices detected.")
+    from core.process_monitor import ProcessMonitor
+    hogs = ProcessMonitor.get_top_bandwidth_apps()
+    print(f"  ✅ Process Bandwidth Engine Live: {len(hogs)} top network apps monitored.")
     telem._stop_event.set()
 
 def main():

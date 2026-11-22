@@ -35,18 +35,32 @@ class NetGuardianBridge:
         self._window = window
 
     def get_realtime_data(self) -> Dict[str, Any]:
-        """Provides real hardware bandwidth, hop pings, Wi-Fi stats, and airtime alert."""
+        """Provides real hardware bandwidth, hop pings, Wi-Fi stats, airtime alert, and top apps."""
         bw = self.telemetry.poll_bandwidth()
         stages = self.telemetry.get_relay_stages()
         wifi = WlanEngine.get_wifi_diagnostics()
         alert = ProcessMonitor.check_airtime_contention()
+        top_apps = ProcessMonitor.get_top_bandwidth_apps(limit=5)
 
         return {
             "bandwidth": bw,
             "relay_stages": stages,
             "wifi": wifi,
-            "traffic_alert": alert
+            "traffic_alert": alert,
+            "top_apps": top_apps
         }
+
+    def get_top_network_apps(self) -> List[Dict[str, Any]]:
+        """Returns the top bandwidth-consuming PC apps in real time."""
+        return ProcessMonitor.get_top_bandwidth_apps(limit=5)
+
+    def pause_network_app(self, app_name_or_pid: str) -> Dict[str, Any]:
+        """Freezes an app's network bandwidth to 0 KB/s without closing it."""
+        return ProcessMonitor.pause_app(app_name_or_pid)
+
+    def resume_network_app(self, app_name_or_pid: str) -> Dict[str, Any]:
+        """Resumes a paused app so it continues downloading seamlessly."""
+        return ProcessMonitor.resume_app(app_name_or_pid)
 
     def scan_devices(self, sweep_now: bool = False) -> List[Dict[str, Any]]:
         """Scans the local subnet using Windows kernel ARP table and active SendARP sweep."""

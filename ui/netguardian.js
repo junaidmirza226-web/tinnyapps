@@ -76,6 +76,9 @@ async function pollRealtimeData() {
     updateRelayStagesUI(data.relay_stages);
     updateWifiUI(data.wifi);
     updateTrafficWarningUI(data.traffic_alert);
+    if (data.top_apps) {
+      updateTopHogsUI(data.top_apps);
+    }
   } catch (err) {
     console.error("Poll telemetry error:", err);
   }
@@ -245,6 +248,57 @@ function updateTrafficWarningUI(alertData) {
     activeHogApp = null;
     box.classList.add("hidden");
   }
+}
+
+function updateTopHogsUI(apps) {
+  const container = document.getElementById("hogs-container");
+  const countBadge = document.getElementById("hogs-count-badge");
+  if (!container) return;
+
+  if (!apps || apps.length === 0) {
+    container.innerHTML = `<div class="loading-state">No background apps heavily consuming network.</div>`;
+    if (countBadge) countBadge.innerText = "0 Active";
+    return;
+  }
+
+  if (countBadge) countBadge.innerText = `${apps.length} Monitored`;
+  container.innerHTML = "";
+
+  apps.forEach(app => {
+    const row = document.createElement("div");
+    row.className = "hog-row";
+
+    const isPaused = !!app.is_paused;
+    const pid = app.pid || (app.pids && app.pids[0]) || 0;
+    const name = escapeHtml(app.name || "App");
+
+    let statusPill = "";
+    if (isPaused) {
+      statusPill = `<span class="device-tag tag-unknown" style="font-size: 10px;">⏸️ Paused (0 KB/s)</span>`;
+    } else if (app.download_bps > 20480 || app.upload_bps > 20480) {
+      statusPill = `<span class="device-tag tag-blocked" style="font-size: 10px;">🔥 Active Bandwidth</span>`;
+    } else {
+      statusPill = `<span class="device-status-badge status-online" style="font-size: 10px;">🟢 Normal</span>`;
+    }
+
+    row.innerHTML = `
+      <div class="hog-left">
+        <span class="hog-icon">${app.icon || "📦"}</span>
+        <div class="hog-info">
+          <strong class="hog-name">${name}</strong>
+          <span class="hog-meta">⬇️ ${escapeHtml(app.download_formatted)} • ⬆️ ${escapeHtml(app.upload_formatted)} • ${app.connections} Sockets</span>
+        </div>
+      </div>
+      <div class="hog-actions">
+        ${statusPill}
+        ${isPaused ? 
+          `<button class="btn-resume-app" onclick="resumeApp('${pid}', '${name}')" title="Resume network speed for ${name}">▶️ Resume Speed</button>` : 
+          `<button class="btn-pause-app" onclick="pauseApp('${pid}', '${name}')" title="Freeze network speed for ${name} without losing data">⏸️ Pause Speed</button>`}
+        <button class="btn-stop-app" onclick="stopApp('${pid}', '${name}')" title="1-Click Close ${name} completely">🛑 Stop App</button>
+      </div>
+    `;
+    container.appendChild(row);
+  });
 }
 
 async function loadInitialDevices(sweepNow = false) {
@@ -439,6 +493,42 @@ window.executeRouterHardwareBlock = async function() {
   showFeedback(`📋 Copied MAC (${mac})! Opening Huawei Router MAC Filter page...`);
   if (window.pywebview?.api) {
     await window.pywebview.api.open_router_mac_filter(mac);
+  }
+};
+
+window.pauseApp = async function(pid, name) {
+  showFeedback(`Freezing bandwidth for ${name}...`);
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.pause_network_app(name || pid);
+      showFeedback(res.message);
+    } catch (err) {
+      console.error("Pause app error:", err);
+    }
+  }
+};
+
+window.resumeApp = async function(pid, name) {
+  showFeedback(`Resuming network for ${name}...`);
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.resume_network_app(name || pid);
+      showFeedback(res.message);
+    } catch (err) {
+      console.error("Resume app error:", err);
+    }
+  }
+};
+
+window.stopApp = async function(pid, name) {
+  showFeedback(`Closing ${name}...`);
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.terminate_hog_app(name || pid);
+      showFeedback(res.message);
+    } catch (err) {
+      console.error("Stop app error:", err);
+    }
   }
 };
 
