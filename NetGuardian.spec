@@ -28,6 +28,8 @@ a = Analysis(
         'core.wlan_engine',
         'core.process_monitor',
         'core.config',
+        'core.device_discovery',
+        'core.device_bandwidth',
         'core.speed_test',
         'core.router_ai',
         'core.updater',

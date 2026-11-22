@@ -495,7 +495,8 @@ async function loadInitialDevices(sweepNow = false) {
           <div>
             <strong class="device-name">${escapeHtml(d.name || "Connected Device")}</strong>
             <span class="device-sub">${escapeHtml(d.model || "")}</span>
-            <span class="device-sub-meta">${escapeHtml(d.ip)} • ${escapeHtml(d.mac)}</span>
+            <span class="device-sub-meta">${escapeHtml(d.ip)} • ${escapeHtml(d.mac)}${renderDiscoveryBadge(d)}</span>
+            ${renderLiveRate(d)}
           </div>
         </div>
         <div class="device-right-actions">
@@ -521,6 +522,41 @@ async function loadInitialDevices(sweepNow = false) {
       scanBtn.disabled = false;
     }
   }
+}
+
+// --- Sprint 3: discovery badge + honest live per-device rate ---
+
+// Small pill showing HOW the name was learned, so the user trusts it.
+function renderDiscoveryBadge(d) {
+  if (!d.discovery_source) return "";
+  const labels = {
+    "UPnP/SSDP": "UPnP",
+    "mDNS/Bonjour": "mDNS",
+    "NetBIOS": "NetBIOS",
+  };
+  const label = labels[d.discovery_source] || d.discovery_source;
+  const svc = d.discovered_service ? ` · ${d.discovered_service}` : "";
+  return ` <span class="device-tag tag-discovery" title="Name detected via ${escapeHtml(d.discovery_source)}">🔎 ${escapeHtml(label)}${escapeHtml(svc)}</span>`;
+}
+
+// Renders ↓/↑ only when a number is genuinely measured. Never invents 0 KB/s.
+function renderLiveRate(d) {
+  const r = d.live_rate || {};
+  const hasDl = r.dl_bps !== null && r.dl_bps !== undefined && r.dl_bps > 0;
+  const hasUl = r.ul_bps !== null && r.ul_bps !== undefined && r.ul_bps > 0;
+
+  if (hasDl || hasUl) {
+    const kind = r.confidence === "measured" ? "measured" : "estimated";
+    return `<span class="device-rate" title="${kind} live throughput">
+      <span class="rate-dl">↓ ${escapeHtml(r.dl_formatted || "0 B/s")}</span>
+      <span class="rate-ul">↑ ${escapeHtml(r.ul_formatted || "0 B/s")}</span>
+    </span>`;
+  }
+
+  if (r.confidence === "unavailable") {
+    return `<span class="device-rate device-rate-idle" title="Per-device traffic cannot be seen from this PC without router login">↓ — &nbsp; ↑ —</span>`;
+  }
+  return "";
 }
 
 // Modal Handlers for Device Tagging

@@ -161,6 +161,8 @@ class MIB_IPNETTABLE(ctypes.Structure):
     ]
 
 from core.config import load_config, tag_device, is_device_blocked, update_household_device, get_household_devices
+from core.device_discovery import get_discovery
+from core.device_bandwidth import get_meter
 
 import winreg
 from concurrent.futures import ThreadPoolExecutor
@@ -438,6 +440,35 @@ class NetworkTelemetry:
             "gateway_ip": self.gateway_ip,
             "adapter": self.adapter_name
         }
+
+    @staticmethod
+    def _rate_block(ip: str, rates: Dict[str, Any], is_self: bool) -> Dict[str, Any]:
+        """
+        Sprint 3 / Feature B: builds the per-device rate block.
+
+        For 'This PC' we already know the hardware counters, so use them.
+        For every other device we return the measured rate when we truly have
+        one, otherwise an explicit unknown (dl_bps=None) so the UI shows '—'
+        instead of a fake 0 KB/s.
+        """
+        data = rates.get(ip) if rates else None
+
+        if is_self and not data:
+            return {"dl_bps": None, "ul_bps": None, "source": "this_pc", "confidence": "measured"}
+
+        if data:
+            dl = data.get("dl_bps")
+            ul = data.get("ul_bps")
+            return {
+                "dl_bps": dl,
+                "ul_bps": ul,
+                "dl_formatted": NetworkTelemetry.format_bytes(dl) if dl is not None else None,
+                "ul_formatted": NetworkTelemetry.format_bytes(ul) if ul is not None else None,
+                "source": data.get("source"),
+                "confidence": data.get("confidence", "estimated"),
+            }
+
+        return {"dl_bps": None, "ul_bps": None, "source": None, "confidence": "unavailable"}
 
     @staticmethod
     def format_bytes(bps: float) -> str:
@@ -798,6 +829,22 @@ class NetworkTelemetry:
         if sweep_now:
             self.sweep_subnet()
 
+        # Sprint 3 / Feature A: enrich raw ARP entries with mDNS / SSDP / NetBIOS
+        # identities. Runs in a bounded window and is cached, so repeated scans
+        # (and the 1-second UI poll) never block on it.
+        identities: Dict[str, Any] = {}
+        try:
+            identities = get_discovery().refresh(budget=2.5)
+        except Exception:
+            identities = {}
+
+        # Sprint 3 / Feature B: real per-device throughput where it is measurable.
+        live_rates: Dict[str, Any] = {}
+        try:
+            live_rates = get_meter().sample()
+        except Exception:
+            live_rates = {}
+
         cfg = load_config()
         tagged = cfg.get("tagged_devices", {})
         discovered: Dict[str, str] = {}
@@ -921,6 +968,25 @@ class NetworkTelemetry:
                     pass
 
             is_tagged = (ip_str in tagged) or (mac_str.lower() in tagged)
+
+            # Sprint 3 / Feature A: prefer a real protocol-discovered name over a
+            # MAC OUI guess. A user's own tag always wins over discovery.
+            ident = identities.get(ip_str) or {}
+            friendly = (ident.get("friendly_name") or "").strip()
+            ident_model = (ident.get("model") or "").strip()
+            ident_service = (ident.get("service") or "").strip()
+            ident_source = (ident.get("discovery") or "").strip()
+
+            if not is_tagged and friendly and not is_self and not is_gateway:
+                name = friendly
+            if not is_tagged and not is_self and not is_gateway:
+                if ident_model:
+                    model = ident_model
+                elif ident_service:
+                    model = f"{ident_service} device"
+            if not is_tagged and ident.get("type") and not is_self and not is_gateway:
+                dev_type = ident["type"]
+
             devices.append({
                 "ip": ip_str,
                 "mac": mac_str,
@@ -933,7 +999,12 @@ class NetworkTelemetry:
                 "is_online": True,
                 "status_text": "Online",
                 "is_blocked": is_device_blocked(mac_str),
-                "is_tagged": is_tagged
+                "is_tagged": is_tagged,
+                "discovered_name": friendly,
+                "discovered_model": ident_model,
+                "discovered_service": ident_service,
+                "discovery_source": ident_source,
+                "live_rate": self._rate_block(ip_str, live_rates, is_self)
             })
 
         # Merge persistent household registry (for devices on home router when on home network)
