@@ -217,3 +217,62 @@ def get_history() -> HistoryStore:
 def get_history_samples(hours: int = 24) -> List[Dict[str, Any]]:
     """Bridge-facing helper: last N hours of samples."""
     return get_history().get_history_samples(hours)
+
+def analyze_window(samples: List[Dict[str, Any]], start_ts: float, end_ts: float) -> Dict[str, Any]:
+    """
+    Summarises one time window from raw samples.
+
+    An "outage" here means a sample where the global hop (hop4) is missing OR
+    exceeds 1000 ms - i.e. the internet was effectively unreachable during that
+    minute. Hops are numeric or None; None never means zero.
+    """
+    in_window = [s for s in samples if start_ts <= s.get("ts", 0) <= end_ts]
+    if not in_window:
+        return {
+            "window_start": int(start_ts), "window_end": int(end_ts),
+            "samples": 0, "outages": 0, "outage_minutes": 0, "available": False,
+            "avg_ping": None, "max_ping": None, "outage_ranges": [],
+        }
+
+    pings = [s["hop4_ms"] for s in in_window if s.get("hop4_ms") is not None]
+    outage_samples = [
+        s for s in in_window
+        if s.get("hop4_ms") is None or (s.get("hop4_ms") or 0) > 1000
+    ]
+
+    # Collapse consecutive outage minutes into readable ranges
+    ranges: List[Dict[str, int]] = []
+    for s in outage_samples:
+        ts = s["ts"]
+        if ranges and ts - ranges[-1]["end"] <= SAMPLE_BUCKET_SECONDS * 2:
+            ranges[-1]["end"] = ts
+        else:
+            ranges.append({"start": ts, "end": ts})
+
+    return {
+        "window_start": int(start_ts),
+        "window_end": int(end_ts),
+        "samples": len(in_window),
+        "outages": len(ranges),
+        "outage_minutes": len(outage_samples),
+        "available": bool(pings),
+        "avg_ping": round(sum(pings) / len(pings), 1) if pings else None,
+        "max_ping": round(max(pings), 1) if pings else None,
+        "outage_ranges": ranges,
+    }
+
+
+def get_overnight_report(now: Optional[float] = None) -> Dict[str, Any]:
+    """
+    The 'did my internet misbehave while I slept?' answer.
+
+    The overnight window is the last 8 hours, which covers a typical sleep
+    period regardless of timezone, and always has data if the app has run.
+    """
+    now = now if now is not None else time.time()
+    samples = get_history_samples(24)
+    start = now - 8 * 3600
+    summary = analyze_window(samples, start, now)
+    summary["label"] = "last 8 hours"
+    summary["has_data"] = summary["samples"] > 0
+    return summary

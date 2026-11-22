@@ -20,3 +20,8 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
+
+# SQLite history store (runtime data, never committed)
+netguardian_history.db
+netguardian_history.db-wal
+netguardian_history.db-shm

@@ -561,6 +561,124 @@ class NetGuardianBridge:
         except Exception:
             return {"hours": hours, "count": 0, "metrics": {}, "sparkline": {}}
 
+    # ------------------------------------------------------------------ #
+    #  Sprint 5: sparkline data, overnight check, ISP proof export
+    # ------------------------------------------------------------------ #
+    def get_sparkline_data(self) -> Dict[str, Any]:
+        """
+        Compact payload for the inline SVG sparkline plus the plain-language
+        'Overnight Health Check' sentence.
+        """
+        from core.history import get_history, get_overnight_report
+        try:
+            summary = get_history().get_summary(24)
+            overnight = get_overnight_report()
+            spark = summary.get("sparkline", {}) or {}
+            return {
+                "ok": True,
+                "count": summary.get("count", 0),
+                "sparkline": {
+                    "ts": spark.get("ts", []),
+                    "hop4": spark.get("hop4", []),
+                    "download": spark.get("download", []),
+                },
+                "overnight": overnight,
+            }
+        except Exception as e:
+            return {"ok": False, "error": str(e), "count": 0,
+                    "sparkline": {"ts": [], "hop4": [], "download": []},
+                    "overnight": {"samples": 0, "outages": 0, "available": False}}
+
+    def _report_context(self) -> Dict[str, Any]:
+        """Collects live telemetry into the shape isp_report expects."""
+        from core.config import get_plan_speed, get_router_info
+        try:
+            stages = self.telemetry.get_relay_stages()
+        except Exception:
+            stages = {}
+        try:
+            wifi = WlanEngine.get_wifi_diagnostics()
+        except Exception:
+            wifi = {}
+        return {
+            "relay_stages": stages,
+            "wifi": wifi,
+            "router_info": get_router_info(),
+            "plan_mbps": get_plan_speed(),
+            "device_count": getattr(self, "_last_device_count", None),
+        }
+
+    def get_isp_proof_preview(self) -> Dict[str, Any]:
+        """Returns the report verdict/model without writing a file."""
+        from core.isp_report import build_report_data
+        try:
+            data = build_report_data(self._report_context())
+            return {"ok": True, "verdict": data["verdict"]["verdict"],
+                    "tone": data["verdict"]["tone"],
+                    "sample_count": data["sample_count"],
+                    "day_outages": data["day"]["outages"],
+                    "overnight_outages": data["overnight"]["outages"]}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "verdict": "Unavailable"}
+
+    def export_isp_proof_report(self) -> Dict[str, Any]:
+        """
+        Writes a timestamped HTML + Markdown report to the user's Desktop
+        (falling back to their home folder) and returns the paths.
+        """
+        from core.isp_report import build_report_data, render_html, render_markdown
+        import time as _time
+
+        try:
+            data = build_report_data(self._report_context())
+            html_doc = render_html(data)
+            md_doc = render_markdown(data)
+
+            home = os.path.expanduser("~")
+            desktop = os.path.join(home, "Desktop")
+            target_dir = desktop if os.path.isdir(desktop) else home
+
+            stamp = _time.strftime("%Y%m%d_%H%M%S")
+            base = os.path.join(target_dir, f"NetGuardian_ISP_Report_{stamp}")
+            html_path = base + ".html"
+            md_path = base + ".md"
+
+            with open(html_path, "w", encoding="utf-8") as f:
+                f.write(html_doc)
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(md_doc)
+
+            # Clipboard copy of the markdown digest for pasting into a ticket
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                kernel32 = ctypes.windll.kernel32
+                if user32.OpenClipboard(0):
+                    user32.EmptyClipboard()
+                    payload = md_doc.encode("utf-16-le") + b"\x00\x00"
+                    h_mem = kernel32.GlobalAlloc(0x0042, len(payload))
+                    if h_mem:
+                        ptr = kernel32.GlobalLock(h_mem)
+                        if ptr:
+                            ctypes.memmove(ptr, payload, len(payload))
+                            kernel32.GlobalUnlock(h_mem)
+                            user32.SetClipboardData(13, h_mem)
+                    user32.CloseClipboard()
+            except Exception:
+                pass
+
+            return {
+                "ok": True,
+                "html_path": html_path,
+                "md_path": md_path,
+                "verdict": data["verdict"]["verdict"],
+                "samples": data["sample_count"],
+                "message": (f"Report saved to {os.path.basename(html_path)}. "
+                            f"A summary was copied to your clipboard."),
+            }
+        except Exception as e:
+            return {"ok": False, "error": str(e), "message": f"Could not create report: {e}"}
+
     def record_history_sample(self, device_count: Optional[int] = None) -> Dict[str, Any]:
         """Called by the UI poll; stores one rollup row per minute."""
         from core.history import get_history

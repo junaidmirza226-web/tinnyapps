@@ -157,36 +157,29 @@ class SpeedTestEngine:
 
             # --- PHASE 4: BUFFERBLOAT / LOADED LATENCY GRADING ---
             all_loaded = loaded_dl_samples + loaded_ul_samples
-            if all_loaded:
-                loaded_ping = round(sum(all_loaded) / len(all_loaded), 1)
-            else:
-                loaded_ping = round(idle_ping + 12.0, 1)
 
-            delta_ms = max(0.0, round(loaded_ping - idle_ping, 1))
+            # HONESTY RULE: if we never managed to sample latency under load,
+            # we must NOT invent a loaded ping. Report the grade as unknown so
+            # the UI can say "could not measure" instead of a fake letter.
+            if all_loaded and idle_ping is not None:
+                loaded_ping = round(sum(all_loaded) / len(all_loaded), 1)
+                delta_ms = max(0.0, round(loaded_ping - idle_ping, 1))
+                grade, verdict = self._grade_bufferbloat(delta_ms)
+                bb_measured = True
+            else:
+                loaded_ping = None
+                delta_ms = None
+                grade = "N/A"
+                verdict = ("Could not measure latency under load on this run "
+                           "(the test ended before a loaded sample was taken). "
+                           "Bufferbloat grade is unavailable rather than guessed.")
+                bb_measured = False
+
             self._progress["loaded_ping_ms"] = loaded_ping
             self._progress["bufferbloat_delta_ms"] = delta_ms
-
-            if delta_ms <= 8.0:
-                grade = "A+"
-                verdict = "Flawless: Zero lag spike. Video calls & online gaming stay ultra-responsive even under 100% download/upload load."
-            elif delta_ms <= 22.0:
-                grade = "A"
-                verdict = "Excellent: Minimal bufferbloat. Zoom meetings and voice chats remain crystal clear while streaming."
-            elif delta_ms <= 60.0:
-                grade = "B"
-                verdict = "Good: Minor queue delay under full load. Slight jitter may occur if multiple household members download files simultaneously."
-            elif delta_ms <= 140.0:
-                grade = "C"
-                verdict = "Moderate Bufferbloat: Router queues packets when busy. Video calls will briefly freeze if someone begins a download or update."
-            elif delta_ms <= 280.0:
-                grade = "D"
-                verdict = "High Bufferbloat: Severe latency spikes under load. Pause background downloads before important meetings or competitive gaming."
-            else:
-                grade = "F"
-                verdict = "Severe Bufferbloat: Connection stalls completely when uploading or downloading. Router firmware or QoS queue upgrade advised."
-
             self._progress["bufferbloat_grade"] = grade
             self._progress["bufferbloat_verdict"] = verdict
+            self._progress["bufferbloat_measured"] = bb_measured
 
             # --- PHASE 5: SMART BOTTLENECK DIAGNOSIS ---
             if final_dl_mbps >= 50:
@@ -218,6 +211,30 @@ class SpeedTestEngine:
             return {"success": False, "error": str(e)}
         finally:
             self._is_running = False
+
+    # Bufferbloat thresholds (ms of added latency under full saturation).
+    # Sourced from the industry convention used by Waveform / DSLReports.
+    BUFFERBLOAT_BANDS = (
+        (5.0,   "A+", "Flawless under load: essentially no queue build-up. Video calls, "
+                      "gaming and screen-sharing stay responsive even at 100% saturation."),
+        (15.0,  "A",  "Excellent: barely noticeable latency increase under load. Calls stay "
+                      "crisp while the connection is saturated."),
+        (30.0,  "B",  "Good: a small queue forms when the link is busy. Jitter appears if "
+                      "several people download large files at once."),
+        (60.0,  "C",  "Noticeable bufferbloat: your router holds too many packets in memory, "
+                      "so calls freeze for a moment whenever a download begins."),
+        (150.0, "D",  "High bufferbloat: severe latency spikes under load. Pause background "
+                      "downloads before meetings or competitive gaming."),
+    )
+
+    @classmethod
+    def _grade_bufferbloat(cls, delta_ms: float):
+        """Maps added latency under load to an A+..F grade plus plain explanation."""
+        for threshold, grade, verdict in cls.BUFFERBLOAT_BANDS:
+            if delta_ms <= threshold:
+                return grade, verdict
+        return "F", ("Severe bufferbloat: the connection stalls completely when uploading or "
+                     "downloading. Router QoS / SQM configuration or a firmware update is advised.")
 
     def _update_progress(self, phase: str, percent: int, message: str, callback=None):
         self._progress["phase"] = phase

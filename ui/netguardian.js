@@ -54,6 +54,11 @@ function initNetGuardian() {
   setTimeout(() => handleCheckUpdates(false), 2500);
   // Live in-app update detector: polls every 6 seconds so newly compiled builds pop up instantly
   setInterval(() => handleCheckUpdates(false), 6000);
+
+  // Sprint 5: 24h sparkline + overnight health check
+  refreshSparkline();
+  setTimeout(() => refreshSparkline(), 5000);   // catch the first recorded sample
+  setInterval(() => refreshSparkline(), 60000);
 }
 
 async function checkRouterStatus() {
@@ -88,6 +93,7 @@ function setupEventListeners() {
   document.getElementById("btn-dns-bench")?.addEventListener("click", () => handleDnsBenchmark());
   document.getElementById("btn-flush-dns")?.addEventListener("click", () => handleFlushDns());
   document.getElementById("btn-open-router")?.addEventListener("click", () => handleOpenRouter());
+  document.getElementById("btn-isp-report")?.addEventListener("click", () => handleExportIspReport());
   document.getElementById("btn-refresh-devices")?.addEventListener("click", () => loadInitialDevices(true));
 }
 
@@ -877,10 +883,14 @@ window.executeSpeedTest = async function() {
         const bbDelta = document.getElementById("st-bb-delta");
         const bbVerdict = document.getElementById("st-bb-verdict");
         if (bbBox && bbGrade && bbDelta && bbVerdict) {
-          bbGrade.innerText = `Grade ${res.bufferbloat_grade}`;
-          const gClass = res.bufferbloat_grade.replace("+", "-plus");
+          // Sprint 5: an unmeasured grade must never look like a passing one
+          const measured = res.bufferbloat_measured !== false && res.bufferbloat_grade !== "N/A";
+          bbGrade.innerText = measured ? `Grade ${res.bufferbloat_grade}` : "Not measured";
+          const gClass = measured ? res.bufferbloat_grade.replace("+", "-plus") : "na";
           bbGrade.className = `bb-grade-badge grade-${gClass}`;
-          bbDelta.innerText = `Loaded Ping: +${res.bufferbloat_delta_ms} ms (${res.loaded_ping_ms} ms under load)`;
+          bbDelta.innerText = measured
+            ? `Loaded Ping: +${res.bufferbloat_delta_ms} ms (${res.loaded_ping_ms} ms under load)`
+            : "Latency under load was not sampled on this run";
           bbVerdict.innerText = res.bufferbloat_verdict || "";
           bbBox.classList.remove("hidden");
         }
@@ -1086,3 +1096,163 @@ window.handleClearOutageLog = async function() {
     showFeedback("ISP incident log cleared.");
   } catch (e) {}
 };
+
+/* ============================================================
+   Sprint 5 — Feature A: 24-hour latency sparkline
+   Zero dependencies: builds inline SVG path data by hand.
+   ============================================================ */
+
+// Builds the SVG path for a latency series. Gaps (null = no sample) are
+// rendered as visible breaks so an outage can never look like "low latency".
+function buildSparklinePaths(series, width, height, maxValue) {
+  const pts = [];
+  const n = series.length;
+  if (!n) return { line: "", area: "", gaps: [], points: 0 };
+
+  const yFor = (v) => {
+    const clamped = Math.max(0, Math.min(v, maxValue));
+    return height - (clamped / maxValue) * height;
+  };
+
+  let line = "";
+  let drawing = false;
+  const gaps = [];
+  let lastValidIdx = -1;
+
+  for (let i = 0; i < n; i++) {
+    const v = series[i];
+    const x = n === 1 ? width / 2 : (i / (n - 1)) * width;
+
+    if (v === null || v === undefined) {
+      drawing = false;
+      if (lastValidIdx >= 0 && i < n) {
+        gaps.push({ x: x });
+      }
+      continue;
+    }
+    const y = yFor(v);
+    line += `${drawing ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)} `;
+    drawing = true;
+    lastValidIdx = i;
+    pts.push({ x, y, v });
+  }
+
+  // Area fill: close the path down to the baseline under the drawn line
+  let area = "";
+  if (pts.length > 1) {
+    area = line + `L${pts[pts.length - 1].x.toFixed(2)},${height} L${pts[0].x.toFixed(2)},${height} Z`;
+  }
+
+  return { line: line.trim(), area, gaps, points: pts.length };
+}
+
+function renderSparkline(data) {
+  const svg = document.getElementById("sparkline-svg");
+  const sub = document.getElementById("sparkline-sub");
+  const hint = document.getElementById("sparkline-hint");
+  if (!svg) return;
+
+  const series = (data && data.sparkline && data.sparkline.hop4) || [];
+  const valid = series.filter((v) => v !== null && v !== undefined);
+
+  // Two points is not a trend - require three real samples before drawing a line
+  if (valid.length < 3) {
+    svg.innerHTML = "";
+    if (sub) {
+      sub.innerText = data && data.count > 0
+        ? `${data.count} sample(s) — need a few more minutes to draw a trend`
+        : "No history yet — leave NetGuardian running to build a graph";
+    }
+    if (hint) hint.innerText = "";
+    return;
+  }
+
+  const W = 600, H = 60;
+  const peak = Math.max(...valid);
+  // Round the top of the scale up so a flat line still has headroom
+  const maxValue = Math.max(20, Math.ceil(peak * 1.15));
+
+  const { line, area, gaps, points } = buildSparklinePaths(series, W, H, maxValue);
+
+  let svgContent =
+    `<line class="spark-baseline" x1="0" y1="${H}" x2="${W}" y2="${H}"></line>` +
+    (area ? `<path class="spark-area" d="${area}"></path>` : "") +
+    `<path class="spark-line" d="${line}"></path>`;
+
+  // Outage markers: vertical dashed lines where samples are missing
+  gaps.forEach((g) => {
+    svgContent += `<line class="spark-gap" x1="${g.x.toFixed(2)}" y1="0" x2="${g.x.toFixed(2)}" y2="${H}"></line>`;
+  });
+
+  svg.innerHTML = svgContent;
+
+  const avg = Math.round(valid.reduce((a, b) => a + b, 0) / valid.length);
+  if (sub) {
+    sub.innerText = `${points} minutes plotted • average ${avg} ms • peak ${Math.round(peak)} ms`;
+  }
+  if (hint) {
+    const missing = series.length - valid.length;
+    hint.innerText = missing > 0 ? `${missing} min without data` : "";
+  }
+}
+
+// Plain-language answer to "did my internet misbehave while I slept?"
+function renderOvernightCheck(overnight) {
+  const box = document.getElementById("overnight-check");
+  if (!box) return;
+
+  if (!overnight || !overnight.samples) {
+    box.className = "overnight-check";
+    box.innerText = "🕓 Not enough history yet — leave NetGuardian running to check overnight stability.";
+    return;
+  }
+
+  const outages = overnight.outages || 0;
+  const avg = overnight.avg_ping;
+  const avgTxt = avg != null ? `avg ${Math.round(avg)} ms` : "no ping data";
+  const hours = overnight.label || "last 8 hours";
+
+  if (outages === 0) {
+    box.className = "overnight-check ok";
+    box.innerText = `🟢 0 outages detected (${hours}) • ${avgTxt}. Connection stayed stable.`;
+  } else if (outages <= 2) {
+    box.className = "overnight-check warn";
+    box.innerText = `⚠️ ${outages} brief drop(s) in the ${hours} • ${avgTxt}. Worth keeping an eye on.`;
+  } else {
+    const ranges = (overnight.outage_ranges || [])
+      .slice(0, 3)
+      .map((r) => `${new Date(r.start * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`)
+      .join(", ");
+    box.className = "overnight-check bad";
+    box.innerText = `🔴 ${outages} connection drop(s) in the ${hours}${ranges ? ` (around ${ranges})` : ""} • ${avgTxt}. Tap “📄 ISP Report” to raise a ticket.`;
+  }
+}
+
+async function refreshSparkline() {
+  if (!window.pywebview?.api?.get_sparkline_data) return;
+  try {
+    const data = await window.pywebview.api.get_sparkline_data();
+    renderSparkline(data);
+    renderOvernightCheck(data && data.overnight);
+  } catch (e) {
+    console.error("Sparkline refresh error:", e);
+  }
+}
+
+async function handleExportIspReport() {
+  const btn = document.getElementById("btn-isp-report");
+  if (!window.pywebview?.api?.export_isp_proof_report) return;
+  if (btn) { btn.disabled = true; btn.innerText = "⏳ Building…"; }
+  try {
+    const res = await window.pywebview.api.export_isp_proof_report();
+    if (res.ok) {
+      showFeedback(`📄 ${res.message}  Verdict: ${res.verdict}`);
+    } else {
+      showFeedback(`❌ ${res.message || "Could not create the report."}`);
+    }
+  } catch (e) {
+    showFeedback("❌ Report export failed.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerText = "📄 ISP Report"; }
+  }
+}

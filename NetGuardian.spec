@@ -33,6 +33,7 @@ a = Analysis(
         'core.secrets',
         'core.router_client',
         'core.history',
+        'core.isp_report',
         'core.speed_test',
         'core.router_ai',
         'core.updater',
