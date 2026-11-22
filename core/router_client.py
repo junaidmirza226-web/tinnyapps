@@ -132,6 +132,8 @@ def clean_hostname(name: Optional[str], mac: str = "") -> str:
     text = str(name).strip().strip('"').strip("'").strip()
     if text.lower() in _JUNK_HOSTNAMES:
         return ""
+    if "InternetGatewayDevice" in text or "X_HW_" in text:
+        return ""
     # Interface labels ("SSID-1", "LAN2") are where the hostname column
     # sometimes points, not the device's own name.
     if _INTERFACE_LABEL_RE.match(text):
@@ -557,19 +559,30 @@ class RouterClient:
             mac = ""
             ip = ""
             name = ""
-            for arg in args:
-                norm = normalize_mac(arg)
-                if norm and not mac:
-                    mac = norm
-                    continue
-                if _IPV4_RE.fullmatch(arg.strip()) and not ip:
-                    ip = arg.strip()
-                    continue
-                if not name:
-                    candidate = cls._huawei_username_to_model(arg)
-                    cleaned = clean_hostname(candidate, mac)
-                    if cleaned:
-                        name = cleaned
+            # Standard 16-parameter USERDevice row:
+            # Domain(0), IpAddr(1), MacAddr(2), Port(3), IpType(4), DevType(5),
+            # DevStatus(6), PortType(7), Time(8), HostName(9), ...
+            if len(args) >= 10:
+                mac = normalize_mac(args[2])
+                ip = args[1].strip() if _IPV4_RE.fullmatch(args[1].strip()) else ""
+                candidate = cls._huawei_username_to_model(args[9])
+                cleaned = clean_hostname(candidate, mac)
+                if cleaned and not cleaned.startswith("InternetGatewayDevice") and "X_HW_" not in cleaned:
+                    name = cleaned
+            if not mac:
+                for arg in args:
+                    norm = normalize_mac(arg)
+                    if norm and not mac:
+                        mac = norm
+                        continue
+                    if _IPV4_RE.fullmatch(arg.strip()) and not ip:
+                        ip = arg.strip()
+                        continue
+                    if not name and not arg.startswith("InternetGatewayDevice") and "X_HW_" not in arg:
+                        candidate = cls._huawei_username_to_model(arg)
+                        cleaned = clean_hostname(candidate, mac)
+                        if cleaned:
+                            name = cleaned
             if not mac:
                 continue
             devices[mac] = {"mac": mac, "ip": ip, "name": name}
@@ -580,17 +593,19 @@ class RouterClient:
         """
         Parses stAssociatedDevice rows.
 
-        Returns live link rates in Mbps and RSSI in dBm. Every value is optional:
-        a firmware build that omits RSSI yields rssi_dbm=None, never 0.
+        Returns live link rates in Mbps, RSSI in dBm, and connection uptime in seconds.
         """
         rows: Dict[str, Dict[str, Any]] = {}
         for call in _iter_js_calls(body, "stAssociatedDevice"):
             args = [decode_huawei_escapes(a) for a in _split_js_args(call)]
             mac = ""
             ip = ""
-            numbers: List[float] = []
+            name = ""
+            numbers_after_mac: List[float] = []
             dbm: Optional[float] = None
+            uptime: Optional[int] = None
             seen_mac = False
+
             for arg in args:
                 text = arg.strip()
                 norm = normalize_mac(text)
@@ -602,27 +617,40 @@ class RouterClient:
                     if not ip:
                         ip = text
                     continue
-                # RSSI is the only value that can be negative in this payload
+                # RSSI is negative dBm (-100 to 0)
                 if re.fullmatch(r"-\d{1,3}", text) and dbm is None:
-                    value = float(text)
-                    if -100 <= value <= 0:
-                        dbm = value
+                    val = float(text)
+                    if -100 <= val <= 0:
+                        dbm = val
                     continue
-                if seen_mac and re.fullmatch(r"\d{1,5}(?:\.\d+)?", text):
-                    numbers.append(float(text))
+                if seen_mac and re.fullmatch(r"\d{1,8}(?:\.\d+)?", text):
+                    num = float(text)
+                    if num > 2500 and uptime is None:
+                        uptime = int(num)
+                    elif num <= 2400:
+                        numbers_after_mac.append(num)
+
             if not mac:
                 continue
-            # Only values AFTER the MAC are rates: the field before it is a
-            # sequential row id (1, 2, 3...) that would otherwise be displayed
-            # as a 1 Mbps link. Rates are capped at 10000 Mbps so a byte counter
-            # or uptime in this payload is rejected rather than shown.
-            rates = [n for n in numbers if 0 < n <= 10000][:2]
+
+            # In HS8145C5, args[18] is the station hostname if present
+            if len(args) > 18:
+                cand = cls._huawei_username_to_model(args[18])
+                cleaned = clean_hostname(cand, mac)
+                if cleaned:
+                    name = cleaned
+
+            rx = numbers_after_mac[0] if len(numbers_after_mac) > 0 else None
+            tx = numbers_after_mac[1] if len(numbers_after_mac) > 1 else None
+
             rows[mac] = {
                 "mac": mac,
                 "ip": ip,
-                "rx_mbps": rates[0] if len(rates) > 0 else None,
-                "tx_mbps": rates[1] if len(rates) > 1 else None,
+                "name": name,
+                "rx_mbps": rx,
+                "tx_mbps": tx,
                 "rssi_dbm": dbm,
+                "uptime_sec": uptime,
             }
         return list(rows.values())
 
@@ -660,7 +688,7 @@ class RouterClient:
         merged: Dict[str, Dict[str, Any]] = {}
         for entry in named:
             merged[entry["mac"]] = dict(entry, rx_mbps=None, tx_mbps=None,
-                                        rssi_dbm=None, source="router")
+                                        rssi_dbm=None, uptime_sec=None, source="router")
         for entry in rates:
             target = merged.setdefault(entry["mac"], {
                 "mac": entry["mac"], "ip": entry.get("ip", ""), "name": "",
@@ -668,7 +696,11 @@ class RouterClient:
             target["rx_mbps"] = entry.get("rx_mbps")
             target["tx_mbps"] = entry.get("tx_mbps")
             target["rssi_dbm"] = entry.get("rssi_dbm")
-            if not target.get("ip"):
+            if entry.get("uptime_sec") is not None:
+                target["uptime_sec"] = entry.get("uptime_sec")
+            if not target.get("name") and entry.get("name"):
+                target["name"] = entry["name"]
+            if not target.get("ip") and entry.get("ip"):
                 target["ip"] = entry.get("ip", "")
 
         devices = list(merged.values())
@@ -828,12 +860,11 @@ class RouterClient:
         return list(found.values())
 
     def get_dhcp_clients_huawei(self) -> Dict[str, Any]:
-        """Reads the Huawei DHCP lease table. Returns honest failure reasons."""
-        if not self._logged_in:
-            login = self.login_huawei()
-            if not login.get("ok"):
-                return {"ok": False, "error": login.get("error"),
-                        "message": login.get("message"), "clients": []}
+        """Reads the Huawei DHCP lease table and active station rates."""
+        table = self.get_huawei_device_table()
+        if table.get("ok") and table.get("devices"):
+            return {"ok": True, "clients": table["devices"], "source": "router",
+                    "endpoint": self.HUAWEI_LAN_DEV_ENDPOINT, "verified": True}
 
         for path in self.HUAWEI_DHCP_ENDPOINTS:
             status, body = self._request(path)

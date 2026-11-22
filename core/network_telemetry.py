@@ -238,6 +238,7 @@ class NetworkTelemetry:
 
         # Cache for background subnet ARP sweep
         self._subnet_cache: Dict[str, str] = {}
+        self._device_first_seen: Dict[str, float] = {}
         self._is_sweeping = False
 
         # Hop pings (ms)
@@ -1020,6 +1021,35 @@ class NetworkTelemetry:
             if not is_tagged and ident.get("type") and not is_self and not is_gateway:
                 dev_type = ident["type"]
 
+            # Track device connection time / uptime
+            now_ts = time.time()
+            track_key = mac_str.lower() if mac_str and mac_str != "--" else ip_str
+            if track_key not in self._device_first_seen:
+                self._device_first_seen[track_key] = now_ts
+            uptime_sec = max(0.0, now_ts - self._device_first_seen[track_key])
+
+            # If router provided exact hardware uptime, prefer it
+            hw_uptime = ident.get("uptime_sec")
+            if hw_uptime is not None and hw_uptime > 0:
+                uptime_sec = hw_uptime
+                if uptime_sec < 60:
+                    uptime_str = f"{int(uptime_sec)}s online"
+                elif uptime_sec < 3600:
+                    uptime_str = f"{int(uptime_sec // 60)}m online"
+                else:
+                    hrs = int(uptime_sec // 3600)
+                    mins = int((uptime_sec % 3600) // 60)
+                    uptime_str = f"{hrs}h {mins}m online"
+            else:
+                if uptime_sec < 60:
+                    uptime_str = "Just connected"
+                elif uptime_sec < 3600:
+                    uptime_str = f"{int(uptime_sec // 60)}m online"
+                else:
+                    hrs = int(uptime_sec // 3600)
+                    mins = int((uptime_sec % 3600) // 60)
+                    uptime_str = f"{hrs}h {mins}m online"
+
             devices.append({
                 "ip": ip_str,
                 "mac": mac_str,
@@ -1027,6 +1057,7 @@ class NetworkTelemetry:
                 "model": model,
                 "type": dev_type,
                 "router_origin": router_origin,
+                "uptime": uptime_str,
                 "is_gateway": is_gateway,
                 "is_self": is_self,
                 "is_online": True,
@@ -1063,6 +1094,32 @@ class NetworkTelemetry:
                         h_ip = h_info.get("ip", "--")
                         h_type = h_info.get("type", "phone")
                         h_origin = h_info.get("router_origin", "Home Network")
+
+                        # If router discovery knows this MAC, prefer its real authoritative name and link status
+                        h_ident = None
+                        for id_ip, id_data in identities.items():
+                            if (id_data.get("mac") or "").lower() == clean_hmac:
+                                h_ident = id_data
+                                if h_ip == "--" and id_ip:
+                                    h_ip = id_ip
+                                break
+                        link_rx = None
+                        link_tx = None
+                        rssi = None
+                        uptime_str = None
+                        is_active_assoc = False
+                        if h_ident:
+                            if h_ident.get("friendly_name"):
+                                h_name = h_ident["friendly_name"]
+                            link_rx = h_ident.get("rx_mbps")
+                            link_tx = h_ident.get("tx_mbps")
+                            rssi = h_ident.get("rssi_dbm")
+                            if h_ident.get("uptime_sec"):
+                                u_sec = h_ident["uptime_sec"]
+                                uptime_str = f"{int(u_sec // 60)}m online" if u_sec < 3600 else f"{int(u_sec // 3600)}h {int((u_sec % 3600) // 60)}m online"
+                            if link_rx is not None or rssi is not None:
+                                is_active_assoc = True
+
                         devices.append({
                             "ip": h_ip,
                             "mac": clean_hmac,
@@ -1070,12 +1127,17 @@ class NetworkTelemetry:
                             "model": h_model,
                             "type": h_type,
                             "router_origin": h_origin,
+                            "uptime": uptime_str,
                             "is_gateway": False,
                             "is_self": False,
-                            "is_online": False,
-                            "status_text": f"Linked via {h_origin.split(' ')[0]}",
+                            "is_online": is_active_assoc,
+                            "status_text": "Active" if is_active_assoc else f"Linked via {h_origin.split(' ')[0]}",
                             "is_blocked": is_device_blocked(clean_hmac),
-                            "is_tagged": True
+                            "is_tagged": True,
+                            "link_rx_mbps": link_rx,
+                            "link_tx_mbps": link_tx,
+                            "rssi_dbm": rssi,
+                            "link_source": "router_wlan" if is_active_assoc else None,
                         })
             except Exception:
                 pass

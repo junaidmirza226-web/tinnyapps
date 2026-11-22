@@ -59,6 +59,7 @@ function initNetGuardian() {
   // Sprint 6: router DHCP naming status (where phone names come from)
   refreshDhcpNameStatus();
   setTimeout(() => refreshDhcpNameStatus(), 6000);   // DHCP fetch is async
+  setInterval(() => refreshDhcpNameStatus(), 10000);
 
   // Sprint 5: 24h sparkline + overnight health check
   refreshSparkline();
@@ -623,9 +624,11 @@ async function loadInitialDevices(sweepNow = false) {
         originTag = `<span class="device-tag ${tagClass}">${escapeHtml(d.router_origin)}</span>`;
       }
 
-      const statusTag = d.is_online !== false
-        ? `<span class="device-status-badge status-online">🟢 Active</span>`
-        : `<span class="device-status-badge status-linked">📡 Linked</span>`;
+      const statusTag = d.uptime
+        ? `<span class="device-status-badge status-online">🟢 ${escapeHtml(d.uptime)}</span>`
+        : (d.is_online !== false
+            ? `<span class="device-status-badge status-online">🟢 Active</span>`
+            : `<span class="device-status-badge status-linked">📡 Linked</span>`);
 
       const showTagBtn = !d.is_self;
 
