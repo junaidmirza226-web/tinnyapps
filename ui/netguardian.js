@@ -52,6 +52,8 @@ function initNetGuardian() {
   setTimeout(() => loadInitialDevices(false), 4000);
   setInterval(() => loadInitialDevices(false), 20000);
   setTimeout(() => handleCheckUpdates(false), 2500);
+  // Live in-app update detector: polls every 6 seconds so newly compiled builds pop up instantly
+  setInterval(() => handleCheckUpdates(false), 6000);
 }
 
 async function checkRouterStatus() {
