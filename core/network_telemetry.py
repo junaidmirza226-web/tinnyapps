@@ -762,12 +762,15 @@ class NetworkTelemetry:
             h4 = self.hop4_ms
 
         # --- Single source of truth for hop severity thresholds (must match the UI) ---
-        H1_WARN, H2_WARN, H3_WARN, H4_WARN = 40.0, 30.0, 120.0, 150.0
+        H1_GREEN, H1_CRIT = 20.0, 40.0
+        H2_GREEN, H2_CRIT = 20.0, 50.0
+        H3_GREEN, H3_CRIT = 50.0, 120.0
+        H4_GREEN, H4_CRIT = 80.0, 160.0
 
         # Hop 2 is only a real stage when not bypassed (single router / mobile hotspot)
         h2_active = (h2 is not None) and (h2_status != "bypassed")
 
-        # Truthful diagnosis: Never claim all stages fast if ANY stage is lagging or dead
+        # Truthful diagnosis: Never claim all stages fast if ANY stage is lagging, yellow, or dead
         if h1 is None and h4 is None:
             diagnosis = "🔴 Disconnected: Unable to reach your local router gateway or the internet."
             overall_status = "error"
@@ -777,17 +780,29 @@ class NetworkTelemetry:
         elif h4 is None:
             diagnosis = f"🔴 ISP Line Down: Gateway ({self.gateway_ip}) reachable ({h1} ms), but internet is unreachable."
             overall_status = "error"
-        elif h1 > H1_WARN:
-            diagnosis = f"🟡 Local Wi-Fi Bottleneck: Hop 1 is lagging at {h1} ms! Move closer to router or pause streams."
-            overall_status = "warning"
-        elif h2_active and h2 > H2_WARN:
-            diagnosis = f"🟡 Home Bridge Latency: Your sub-router/bridge is lagging at {h2} ms. Check the cable or Wi-Fi link between routers."
-            overall_status = "warning"
-        elif h3 is not None and h3 > H3_WARN:
-            diagnosis = f"🔴 Upstream ISP Peering Congestion: Your home Wi-Fi ({h1} ms) and internet ({h4} ms) are fine, but the ISP peering node is lagging at {h3} ms. This is outside your home network — report it to your ISP."
+        elif h1 > H1_CRIT:
+            diagnosis = f"🔴 Local Wi-Fi Bottleneck: Hop 1 is lagging severely at {h1} ms! Move closer to router or pause streams."
             overall_status = "error"
-        elif h4 > H4_WARN:
+        elif h2_active and h2 > H2_CRIT:
+            diagnosis = f"🔴 Home Bridge Latency: Your sub-router/bridge is lagging at {h2} ms. Check the cable or Wi-Fi link between routers."
+            overall_status = "error"
+        elif h3 is not None and h3 > H3_CRIT:
+            diagnosis = f"🔴 Upstream ISP Peering Congestion: Your home Wi-Fi ({h1} ms) is fine, but the ISP peering node is congested at {h3} ms. This is outside your home network — report it to your ISP."
+            overall_status = "error"
+        elif h4 > H4_CRIT:
             diagnosis = f"🔴 ISP Congestion: Local connection is fast ({h1} ms), but upstream ISP latency is high ({h4} ms)."
+            overall_status = "error"
+        elif h1 > H1_GREEN:
+            diagnosis = f"🟡 Local Wi-Fi Lag: Hop 1 is at {h1} ms (slightly elevated). Move closer to your Wi-Fi access point."
+            overall_status = "warning"
+        elif h2_active and h2 > H2_GREEN:
+            diagnosis = f"🟡 Home Bridge Delay: Sub-router/bridge is at {h2} ms."
+            overall_status = "warning"
+        elif h3 is not None and h3 > H3_GREEN:
+            diagnosis = f"🟡 Regional Peering Latency: Local Wi-Fi is fast ({h1} ms), but regional ISP peering is at {h3} ms."
+            overall_status = "warning"
+        elif h4 > H4_GREEN:
+            diagnosis = f"🟡 Global Internet Latency: Local Wi-Fi is fast ({h1} ms), but internet transit is at {h4} ms."
             overall_status = "warning"
         else:
             diagnosis = "🟢 All Stages Fast: Local connection, router bridge, and ISP lines are clean."
@@ -798,22 +813,30 @@ class NetworkTelemetry:
             lag_stage = ""
         elif h1 is None and h4 is None:
             lag_stage = "hop1"
-        elif h1 is None or h1 > H1_WARN:
+        elif h1 is None or h1 > H1_CRIT:
             lag_stage = "hop1"
-        elif h2_active and h2 > H2_WARN:
+        elif h2_active and h2 > H2_CRIT:
             lag_stage = "hop2"
-        elif h3 is not None and h3 > H3_WARN:
+        elif h3 is not None and h3 > H3_CRIT:
             lag_stage = "hop3"
-        elif h4 is None or h4 > H4_WARN:
+        elif h4 is None or h4 > H4_CRIT:
+            lag_stage = "hop4"
+        elif h1 > H1_GREEN:
+            lag_stage = "hop1"
+        elif h2_active and h2 > H2_GREEN:
+            lag_stage = "hop2"
+        elif h3 is not None and h3 > H3_GREEN:
+            lag_stage = "hop3"
+        elif h4 > H4_GREEN:
             lag_stage = "hop4"
         else:
             lag_stage = ""
 
         return {
-            "hop1": {"name": "Laptop ➔ Router", "target": self.gateway_ip, "ms": h1, "method": h1_method, "status": "ok" if (h1 is not None and h1 <= H1_WARN) else "lag"},
-            "hop2": {"name": "Router ➔ Bridge", "target": h2_target, "ms": h2, "status": (h2_status if not h2_active else ("ok" if h2 <= H2_WARN else "lag"))},
-            "hop3": {"name": "Your Street ➔ ISP Node", "target": h3_target, "source": h3_source, "ms": h3, "status": "ok" if (h3 is not None and h3 <= H3_WARN) else "lag"},
-            "hop4": {"name": "ISP ➔ Internet", "target": "Global DNS", "ms": h4, "status": "ok" if (h4 is not None and h4 <= H4_WARN) else "lag"},
+            "hop1": {"name": "Laptop ➔ Router", "target": self.gateway_ip, "ms": h1, "method": h1_method, "status": "ok" if (h1 is not None and h1 <= H1_GREEN) else ("warning" if (h1 is not None and h1 <= H1_CRIT) else "lag")},
+            "hop2": {"name": "Router ➔ Bridge", "target": h2_target, "ms": h2, "status": (h2_status if not h2_active else ("ok" if h2 <= H2_GREEN else ("warning" if h2 <= H2_CRIT else "lag")))},
+            "hop3": {"name": "Your Street ➔ ISP Node", "target": h3_target, "source": h3_source, "ms": h3, "status": "ok" if (h3 is not None and h3 <= H3_GREEN) else ("warning" if (h3 is not None and h3 <= H3_CRIT) else "lag")},
+            "hop4": {"name": "ISP ➔ Internet", "target": "Global DNS", "ms": h4, "status": "ok" if (h4 is not None and h4 <= H4_GREEN) else ("warning" if (h4 is not None and h4 <= H4_CRIT) else "lag")},
             "diagnosis": diagnosis,
             "overall_status": overall_status,
             "lag_stage": lag_stage,
@@ -828,6 +851,10 @@ class NetworkTelemetry:
         """
         if sweep_now:
             self.sweep_subnet()
+
+        cfg = load_config()
+        tagged = cfg.get("tagged_devices", {})
+        discovered: Dict[str, str] = {}
 
         # Sprint 3 / Feature A: enrich raw ARP entries with mDNS / SSDP / NetBIOS
         # identities. Runs in a bounded window and is cached, so repeated scans
@@ -844,10 +871,6 @@ class NetworkTelemetry:
             live_rates = get_meter().sample(self.gateway_ip, cfg)
         except Exception:
             live_rates = {}
-
-        cfg = load_config()
-        tagged = cfg.get("tagged_devices", {})
-        discovered: Dict[str, str] = {}
 
         # Determine active subnet prefixes to filter out stale ARP entries
         local_prefix = ".".join(self.local_ip.split(".")[:3]) + "." if self.local_ip and self.local_ip != "0.0.0.0" else ""

@@ -138,28 +138,35 @@ async function updateHeroVerdictUI(stages, bw, wifi) {
   const h3 = stages.hop3?.ms;
   const h4 = stages.hop4?.ms;
 
-  // Diagnostic order must mirror core/network_telemetry.py get_relay_stages():
-  // local-first, then home bridge, then ISP peering, then global internet.
-  if (h1 == null && h4 == null) {
+  // Diagnostic order mirrors core/network_telemetry.py get_relay_stages()
+  // Directly bind to stages.overall_status and stages.diagnosis so the Hero Card
+  // can never contradict the relay stages below it.
+  if (stages.overall_status === "error") {
     iconEl.innerText = "🔴";
-    headEl.innerText = "Connection Disconnected";
-    subEl.innerText = "Cannot reach your local router gateway or internet.";
-  } else if (h1 != null && h1 > 40) {
+    if (stages.lag_stage === "hop3") {
+      headEl.innerText = "Upstream ISP Peering Congestion";
+    } else if (stages.lag_stage === "hop1") {
+      headEl.innerText = "Wi-Fi Signal is the Bottleneck";
+    } else if (stages.lag_stage === "hop2") {
+      headEl.innerText = "Home Bridge Offline / Congested";
+    } else {
+      headEl.innerText = "Internet Connection Problem";
+    }
+    subEl.innerText = stages.diagnosis || "Connection error detected.";
+  } else if (stages.overall_status === "warning") {
     iconEl.innerText = "🟡";
-    headEl.innerText = "Wi-Fi Signal is the Bottleneck";
-    subEl.innerText = `Local Wi-Fi lag is high (${h1} ms). Move closer to your router or pause background streams.`;
-  } else if (stages.lag_stage === "hop2") {
-    iconEl.innerText = "🟡";
-    headEl.innerText = "Home Bridge Latency";
-    subEl.innerText = `Your sub-router/bridge is lagging at ${stages.hop2?.ms} ms. Check the cable or link between routers.`;
-  } else if (h3 != null && h3 > 120) {
-    iconEl.innerText = "🔴";
-    headEl.innerText = "Upstream ISP Peering Congestion";
-    subEl.innerText = `Your home network is fast (${h1 ?? 1} ms), but the ISP peering node is lagging (${h3} ms). This is outside your home — report it to your ISP.`;
-  } else if (h4 != null && h4 > 150) {
-    iconEl.innerText = "🔴";
-    headEl.innerText = "ISP Upstream Line Congestion";
-    subEl.innerText = `Local Wi-Fi is clean (${h1 || 1} ms), but upstream ISP line is experiencing delay (${h4} ms).`;
+    if (stages.lag_stage === "hop3") {
+      headEl.innerText = "Regional ISP Peering Delay";
+    } else if (stages.lag_stage === "hop4") {
+      headEl.innerText = "Global Internet Transit Latency";
+    } else if (stages.lag_stage === "hop1") {
+      headEl.innerText = "Local Wi-Fi Latency Warning";
+    } else if (stages.lag_stage === "hop2") {
+      headEl.innerText = "Home Bridge Latency Warning";
+    } else {
+      headEl.innerText = "Network Latency Warning";
+    }
+    subEl.innerText = stages.diagnosis || "Elevated latency detected.";
   } else {
     iconEl.innerText = "🟢";
     headEl.innerText = "Internet Connection is Fast & Healthy";
