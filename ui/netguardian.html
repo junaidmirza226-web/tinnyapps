@@ -89,6 +89,14 @@
         <div class="hero-status-text-block">
           <div class="hero-headline" id="hero-headline">Internet Connection is Healthy</div>
           <div class="hero-subline" id="hero-subline">All stages fast • Wi-Fi and ISP lines clean</div>
+          <!-- Sprint 8a: how sure we are, and the evidence for the sentence above -->
+          <div class="verdict-meta" id="verdict-meta">
+            <span class="verdict-confidence" id="verdict-confidence" title="How much to trust this verdict">Measuring…</span>
+            <button class="verdict-evidence-toggle" id="btn-verdict-evidence"
+                    onclick="toggleVerdictEvidence()" aria-expanded="false">Why?</button>
+            <button class="verdict-remedy hidden" id="btn-verdict-remedy"
+                    onclick="handleVerdictRemedy()"></button>
+          </div>
         </div>
       </div>
       <div class="hero-plan-box">
@@ -98,6 +106,15 @@
         </div>
         <div class="plan-bar-desc" id="hero-plan-desc">Checking throughput headroom...</div>
       </div>
+    </section>
+
+    <!-- Sprint 8a: the measurements behind the verdict, hidden until asked for -->
+    <section class="card verdict-evidence-card hidden" id="verdict-evidence-card">
+      <div class="sparkline-head">
+        <span class="sparkline-title">Why NetGuardian says that</span>
+        <span class="sparkline-sub">Everything below is measured on this PC right now</span>
+      </div>
+      <div class="verdict-evidence-grid" id="verdict-evidence-grid"></div>
     </section>
 
     <!-- Sprint 5: 24-hour sparkline + overnight health check -->

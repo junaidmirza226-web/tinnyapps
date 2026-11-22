@@ -40,6 +40,7 @@ function makeEl(id) {
     get innerHTML() { return this._html; },
     set innerHTML(v) { this._html = v; if (v === "") this.children = []; },
     _classes: new Set(),
+    dataset: {},
     classList: {
       add(c) { el._classes.add(c); },
       remove(c) { el._classes.delete(c); },
@@ -252,6 +253,77 @@ t(body.includes("finally"), "button re-enabled even when it throws");
 
 // password must never be pre-filled from storage
 t(!js.includes("passEl.value = cap.password"), "password is never pre-filled from storage");
+
+
+// ===================================================================
+// Sprint 8a: plain-English verdict rendering
+// ===================================================================
+console.log("\n=== VERDICT RENDERING ===\n");
+
+eval([
+  "const VERDICT_ICONS = { good: '\u{1F7E2}', warn: '\u{1F7E1}', bad: '\u{1F534}', neutral: '\u26AA' };",
+  "let lastEvidenceSignature = '';",
+  grab("legacyStagesToText"),
+  grab("renderVerdict"),
+  grab("renderVerdictEvidence"),
+].join("\n"));
+
+renderVerdict({ headline: "Your line is fine; the Wi-Fi air is busy.",
+                detail: "Your PC is barely using the network.",
+                tone: "warn", confidence: "medium",
+                evidence: [{ label: "PC \u2192 router", value: "60 ms" }],
+                remedy: { kind: "wifi_tips", label: "\u{1F4F6} What to do about it" } });
+
+t(elements["hero-headline"].innerText.includes("air is busy"),
+  "headline rendered verbatim from the backend", elements["hero-headline"].innerText);
+t(elements["hero-subline"].innerText.includes("barely using"),
+  "detail sentence rendered");
+t(elements["verdict-confidence"].innerText === "Likely",
+  "medium confidence labelled 'Likely', not overstated",
+  elements["verdict-confidence"].innerText);
+t(elements["verdict-confidence"].className.includes("medium"), "medium confidence styled");
+t(elements["btn-verdict-remedy"].innerText.includes("What to do"),
+  "remedy button shows the action label");
+t(elements["btn-verdict-remedy"]._classes.has("hidden") === false,
+  "remedy button visible when a remedy exists");
+
+renderVerdict({ headline: "Everything looks healthy.", detail: "No delay found.",
+                tone: "good", confidence: "high", evidence: [], remedy: null });
+t(elements["verdict-confidence"].innerText === "High confidence",
+  "high confidence stated plainly");
+t(elements["btn-verdict-remedy"]._classes.has("hidden") === true,
+  "no remedy -> button hidden (never a dead button)");
+
+// A missing verdict must fall back to vague, never to a number.
+renderVerdict(null, { hop1: { ms: 4 }, hop4: { ms: 48 } });
+t(elements["hero-headline"].innerText.includes("Measuring"),
+  "no verdict yet -> 'Measuring', not a fabricated figure",
+  elements["hero-headline"].innerText);
+t(!/\d+\s*ms/.test(elements["hero-subline"].innerText),
+  "fallback text contains no invented ping number",
+  elements["hero-subline"].innerText);
+
+renderVerdict(null, { hop1: { ms: null }, hop4: { ms: null } });
+t(elements["hero-headline"].innerText.includes("Disconnected"),
+  "truly dead link still says disconnected");
+
+// Evidence grid
+elements["verdict-evidence-grid"].innerHTML = "";
+renderVerdictEvidence([
+  { label: "Wi-Fi signal", value: "82%" },
+  { label: "Link ceiling", value: "unknown" },
+]);
+const items = document.getElementById("verdict-evidence-grid").children;
+t(items.length === 2, "one tile per evidence item", items.length);
+t(items[0].innerHTML.includes("82%"), "measured value shown");
+t(items[1].innerHTML.includes("unknown"), "unknown is labelled, not blanked");
+t(items[1].innerHTML.includes("ev-value unknown"), "unknown value is styled distinctly");
+
+// The remedy dispatcher must map to real handlers
+t(js.includes('kind === "isp_report"'), "isp_report remedy routes to the ISP report");
+t(js.includes('kind === "wifi_tips"'), "wifi_tips remedy routes to real guidance");
+t(js.includes('kind === "apps"'), "apps remedy scrolls to the busy-apps card");
+t(js.includes("toggleVerdictEvidence"), "'Why?' evidence toggle exists");
 
 console.log("\n" + (ok ? "ALL UI CHECKS PASSED" : "SOME CHECKS FAILED"));
 process.exit(ok ? 0 : 1);

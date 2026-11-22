@@ -84,12 +84,22 @@ class NetGuardianBridge:
         alert = ProcessMonitor.check_airtime_contention()
         top_apps = ProcessMonitor.get_top_bandwidth_apps(limit=5)
 
+        # Sprint 8a: one plain-English sentence describing where the delay is,
+        # plus the evidence behind it and a single suggested action.
+        verdict: Dict[str, Any] = {}
+        try:
+            from core.verdict import build_verdict
+            verdict = build_verdict(stages, bw, wifi)
+        except Exception:
+            verdict = {}
+
         return {
             "bandwidth": bw,
             "relay_stages": stages,
             "wifi": wifi,
             "traffic_alert": alert,
-            "top_apps": top_apps
+            "top_apps": top_apps,
+            "verdict": verdict,
         }
 
     def get_top_network_apps(self) -> List[Dict[str, Any]]:

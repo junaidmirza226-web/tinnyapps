@@ -116,7 +116,7 @@ async function pollRealtimeData() {
     updateRelayStagesUI(data.relay_stages);
     updateWifiUI(data.wifi);
     updateTrafficWarningUI(data.traffic_alert);
-    updateHeroVerdictUI(data.relay_stages, data.bandwidth, data.wifi);
+    updateHeroVerdictUI(data.relay_stages, data.bandwidth, data.wifi, data.verdict);
     if (data.top_apps) {
       window.__ngLastApps = data.top_apps;
       updateTopHogsUI(data.top_apps);
@@ -140,45 +140,127 @@ function maybeRecordHistory() {
 }
 
 let lastPlanCheck = 0;
-async function updateHeroVerdictUI(stages, bw, wifi) {
+
+// Sprint 8a: the hero card now renders the backend verdict (core/verdict.py)
+// instead of rebuilding the diagnosis in JS. The old version invented numbers
+// when data was missing - `${h4 || 35}` printed a 35 ms ping that was never
+// measured, and `|| "0.0 KB/s"` claimed zero traffic when the counter had
+// simply not reported yet. Both are gone.
+
+const VERDICT_ICONS = { good: "🟢", warn: "🟡", bad: "🔴", neutral: "⚪" };
+
+// Kept as a fallback for the split second before the first verdict arrives.
+function legacyStagesToText(stages) {
+  const h1 = stages?.hop1?.ms;
+  const h4 = stages?.hop4?.ms;
+  if (h1 == null && h4 == null) {
+    return { icon: "🔴", head: "Connection Disconnected", sub: "Cannot reach your router or the internet." };
+  }
+  return { icon: "⚪", head: "Measuring your connection…", sub: "First readings arrive in a few seconds." };
+}
+
+function renderVerdict(verdict, stages) {
   const iconEl = document.getElementById("hero-status-icon");
   const headEl = document.getElementById("hero-headline");
   const subEl = document.getElementById("hero-subline");
-  if (!iconEl || !headEl || !subEl || !stages) return;
+  const confEl = document.getElementById("verdict-confidence");
+  const remedyEl = document.getElementById("btn-verdict-remedy");
+  if (!iconEl || !headEl || !subEl) return;
 
-  const h1 = stages.hop1?.ms;
-  const h3 = stages.hop3?.ms;
-  const h4 = stages.hop4?.ms;
-
-  // Diagnostic order must mirror core/network_telemetry.py get_relay_stages():
-  // local-first, then home bridge, then ISP peering, then global internet.
-  if (h1 == null && h4 == null) {
-    iconEl.innerText = "🔴";
-    headEl.innerText = "Connection Disconnected";
-    subEl.innerText = "Cannot reach your local router gateway or internet.";
-  } else if (h1 != null && h1 > 40) {
-    iconEl.innerText = "🟡";
-    headEl.innerText = "Wi-Fi Signal is the Bottleneck";
-    subEl.innerText = `Local Wi-Fi lag is high (${h1} ms). Move closer to your router or pause background streams.`;
-  } else if (stages.lag_stage === "hop2") {
-    iconEl.innerText = "🟡";
-    headEl.innerText = "Home Bridge Latency";
-    subEl.innerText = `Your sub-router/bridge is lagging at ${stages.hop2?.ms} ms. Check the cable or link between routers.`;
-  } else if (h3 != null && h3 > 120) {
-    iconEl.innerText = "🔴";
-    headEl.innerText = "Upstream ISP Peering Congestion";
-    subEl.innerText = `Your home network is fast (${h1 ?? 1} ms), but the ISP peering node is lagging (${h3} ms). This is outside your home — report it to your ISP.`;
-  } else if (h4 != null && h4 > 150) {
-    iconEl.innerText = "🔴";
-    headEl.innerText = "ISP Upstream Line Congestion";
-    subEl.innerText = `Local Wi-Fi is clean (${h1 || 1} ms), but upstream ISP line is experiencing delay (${h4} ms).`;
-  } else {
-    iconEl.innerText = "🟢";
-    headEl.innerText = "Internet Connection is Fast & Healthy";
-    const dlStr = bw?.download_formatted || "0.0 KB/s";
-    const ulStr = bw?.upload_formatted || "0.0 KB/s";
-    subEl.innerText = `${h4 || 35} ms Ping • Traffic: ↓ ${dlStr} ↑ ${ulStr} • All network stages healthy`;
+  if (!verdict || !verdict.headline) {
+    const fb = legacyStagesToText(stages);
+    iconEl.innerText = fb.icon;
+    headEl.innerText = fb.head;
+    subEl.innerText = fb.sub;
+    if (confEl) { confEl.className = "verdict-confidence low"; confEl.innerText = "Measuring"; }
+    if (remedyEl) remedyEl.classList.add("hidden");
+    return;
   }
+
+  iconEl.innerText = VERDICT_ICONS[verdict.tone] || "⚪";
+  headEl.innerText = verdict.headline;
+  subEl.innerText = verdict.detail || "";
+
+  if (confEl) {
+    const conf = verdict.confidence || "low";
+    confEl.className = `verdict-confidence ${conf}`;
+    confEl.innerText = conf === "high" ? "High confidence"
+                     : conf === "medium" ? "Likely" : "Low confidence";
+    confEl.title = conf === "high"
+      ? "Several independent measurements agree."
+      : conf === "medium"
+        ? "Based on one solid measurement — the wording reflects that."
+        : "Only a weak signal was available, so this is deliberately vague.";
+  }
+
+  if (remedyEl) {
+    if (verdict.remedy && verdict.remedy.label) {
+      remedyEl.classList.remove("hidden");
+      remedyEl.innerText = verdict.remedy.label;
+      remedyEl.dataset.kind = verdict.remedy.kind || "";
+    } else {
+      remedyEl.classList.add("hidden");
+      remedyEl.dataset.kind = "";
+    }
+  }
+
+  renderVerdictEvidence(verdict.evidence);
+}
+
+// The evidence grid is only rebuilt when its content actually changes, so
+// expanding it does not flicker on the once-per-second poll.
+let lastEvidenceSignature = "";
+function renderVerdictEvidence(evidence) {
+  const grid = document.getElementById("verdict-evidence-grid");
+  if (!grid || !Array.isArray(evidence)) return;
+
+  const signature = evidence.map((e) => `${e.label}=${e.value}`).join("|");
+  if (signature === lastEvidenceSignature) return;
+  lastEvidenceSignature = signature;
+
+  grid.innerHTML = "";
+  evidence.forEach((item) => {
+    const box = document.createElement("div");
+    box.className = "verdict-evidence-item";
+    const isUnknown = /^(unknown|unavailable)$/i.test(String(item.value || ""));
+    box.innerHTML =
+      `<span class="ev-label">${escapeHtml(item.label)}</span>` +
+      `<span class="ev-value${isUnknown ? " unknown" : ""}">${escapeHtml(item.value)}</span>`;
+    grid.appendChild(box);
+  });
+}
+
+window.toggleVerdictEvidence = function() {
+  const card = document.getElementById("verdict-evidence-card");
+  const btn = document.getElementById("btn-verdict-evidence");
+  if (!card) return;
+  const nowOpen = card.classList.toggle("hidden") === false;
+  if (btn) {
+    btn.setAttribute("aria-expanded", nowOpen ? "true" : "false");
+    btn.innerText = nowOpen ? "Hide" : "Why?";
+  }
+};
+
+// Every remedy must lead somewhere real, or it should not be shown at all.
+window.handleVerdictRemedy = function() {
+  const btn = document.getElementById("btn-verdict-remedy");
+  const kind = btn?.dataset.kind || "";
+
+  if (kind === "isp_report") {
+    handleExportIspReport();
+  } else if (kind === "wifi_tips") {
+    showFeedback("📶 Try in this order: 1) switch to the 5 GHz network if your router " +
+                 "broadcasts one, 2) move closer to the router, 3) pause big downloads " +
+                 "on other devices. NetGuardian re-measures automatically.");
+  } else if (kind === "apps") {
+    const card = document.querySelector(".hogs-card");
+    card?.scrollIntoView({ behavior: "smooth", block: "center" });
+    showFeedback("🔥 Pause the busiest app below and watch the delay drop.");
+  }
+};
+
+async function updateHeroVerdictUI(stages, bw, wifi, verdict) {
+  renderVerdict(verdict, stages);
 
   const now = Date.now();
   if (now - lastPlanCheck > 4000) {
@@ -210,8 +292,9 @@ async function updatePlanDiagnosticUI() {
 
 function updateBandwidthUI(bw) {
   if (!bw) return;
-  document.getElementById("live-dl-text").innerText = bw.download_formatted || "0.0 KB/s";
-  document.getElementById("live-ul-text").innerText = bw.upload_formatted || "0.0 KB/s";
+  // Sprint 8a: "—" when the counter has not reported, never a fake 0.0 KB/s.
+  document.getElementById("live-dl-text").innerText = bw.download_formatted || "—";
+  document.getElementById("live-ul-text").innerText = bw.upload_formatted || "—";
 }
 
 function updateRelayStagesUI(stages) {

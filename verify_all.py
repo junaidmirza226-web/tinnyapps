@@ -270,6 +270,68 @@ def test_sprint7_simple_mode_and_login():
     print("  ✅ All router-credential bridge methods present")
 
 
+def test_sprint8a_verdict():
+    log_pass("7. Sprint 8a: Plain-English Verdict & Evidence")
+    from core.verdict import build_verdict, usable_ceiling_mbps
+    import re as _re
+
+    def stages(h1=None, h4=None, h3=None, h2=None, status="bypassed"):
+        return {"hop1": {"ms": h1}, "hop4": {"ms": h4}, "hop3": {"ms": h3},
+                "hop2": {"ms": h2, "status": status}}
+
+    wifi = {"ssid": "Home", "signal_percent": 82, "rx_mbps": 72.2,
+            "calculated_ceiling_mbps": 25.3}
+    idle = {"download_bps": 2e5, "upload_bps": 1e5}
+    busy = {"download_bps": 1.8e7, "upload_bps": 1e6}
+
+    v = build_verdict(stages(4, 48), idle, wifi)
+    assert v["tone"] == "good" and v["confidence"] == "high", v
+    assert "4 ms" in v["detail"] and "48 ms" in v["detail"], v["detail"]
+    print("  ✅ Healthy line: plain sentence quoting the real measurements")
+
+    v = build_verdict(stages(4, 48, 243), idle, wifi)
+    assert "ISP" in v["headline"] and "243 ms" in v["headline"], v["headline"]
+    assert v["remedy"]["kind"] == "isp_report"
+    print("  ✅ ISP fault named, with a one-click ISP report")
+
+    v = build_verdict(stages(60, 55), idle, wifi)
+    assert v["confidence"] == "medium", "contention is inferred, never claimed as fact"
+    assert v["remedy"]["kind"] == "wifi_tips"
+    print("  ✅ Busy air (idle PC): medium confidence + a real action")
+
+    v = build_verdict(stages(60, 55), busy, wifi)
+    assert "this pc" in v["headline"].lower(), v["headline"]
+    print("  ✅ Busy PC: the blame lands where the evidence is")
+
+    v = build_verdict(stages(60, 55), idle, {})
+    assert v["confidence"] == "low", "no Wi-Fi data must lower confidence"
+    assert "can't" in v["detail"], v["detail"]
+    print("  ✅ Missing data degrades the wording instead of inventing a cause")
+
+    v = build_verdict(stages(None, None), idle, wifi)
+    assert "offline" in v["headline"].lower()
+    v = build_verdict(None, None, None)
+    assert v["headline"], "None input must not raise"
+    print("  ✅ Offline and empty input handled honestly")
+
+    # every verdict carries its evidence
+    v = build_verdict(stages(4, 48), idle, wifi)
+    assert len(v["evidence"]) >= 4, v["evidence"]
+    assert all("label" in e and "value" in e for e in v["evidence"])
+    print(f"  ✅ Evidence attached to every verdict ({len(v['evidence'])} measurements)")
+
+    assert usable_ceiling_mbps({}) is None, "unknown ceiling must be None, not 0"
+    print("  ✅ Unknown values stay unknown")
+
+    # the fabricated numbers from the previous UI are gone
+    js = open(os.path.join(WORKSPACE, "ui", "netguardian.js"), encoding="utf-8").read()
+    code_only = _re.sub(r"//[^\n]*", "", js)
+    assert "${h4 || 35}" not in code_only, "invented ping must not return"
+    assert "${h1 || 1}" not in code_only, "invented ping must not return"
+    assert 'download_formatted || "0.0 KB/s"' not in code_only, "fake 0 KB/s must not return"
+    print("  ✅ No fabricated ping or 0.0 KB/s fallbacks remain")
+
+
 def main():
     print("\n" + "#"*60)
     print("   NETGUARDIAN MULTI-PASS VERIFICATION RUNNER")
@@ -280,6 +342,7 @@ def main():
     test_telemetry_live()
     test_sprint6_router_names()
     test_sprint7_simple_mode_and_login()
+    test_sprint8a_verdict()
     print("\n" + "#"*60)
     print("   🎉 ALL VERIFICATION PASSES COMPLETED WITH ZERO ERRORS!")
     print("#"*60 + "\n")

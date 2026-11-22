@@ -34,6 +34,7 @@ a = Analysis(
         'core.router_client',
         'core.history',
         'core.isp_report',
+        'core.verdict',
         'core.speed_test',
         'core.router_ai',
         'core.updater',
