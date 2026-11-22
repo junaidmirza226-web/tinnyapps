@@ -110,8 +110,25 @@
 
     <!-- Main Grid -->
     <main class="dashboard-grid">
+      <!-- Top PC Bandwidth Hogs (Top 3 in Simple Mode, All in Advanced) -->
+      <section class="card hogs-card" id="hogs-card">
+        <div class="card-header">
+          <div class="header-left">
+            <div>
+              <h2 class="card-title" id="hogs-card-title">🔥 Top 3 PC Apps Eating Speed</h2>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;" id="hogs-card-sub">Control software consuming your network in real time • Instant Pause & 1-Click Stop</div>
+            </div>
+          </div>
+          <span id="hogs-count-badge" class="badge badge-amber">Active</span>
+        </div>
+
+        <div class="hogs-list" id="hogs-container">
+          <div class="loading-state">Analyzing active network processes...</div>
+        </div>
+      </section>
+
       <!-- Connected Devices Radar (ARP Scan) - ALWAYS VISIBLE IN SIMPLE MODE -->
-      <section class="card devices-card">
+      <section class="card devices-card" id="devices-card">
         <div class="card-header">
           <div class="header-left">
             <div>
@@ -120,7 +137,10 @@
             </div>
             <span id="devices-count-badge" class="badge badge-green">0 Devices</span>
           </div>
-          <button class="btn-mini" id="btn-refresh-devices">Scan Now</button>
+          <div style="display: flex; gap: 6px;">
+            <button class="btn-mini" id="btn-refresh-devices">Scan Now</button>
+            <button class="btn-mini" id="btn-router-login" onclick="openRouterLoginModal()" title="Enter router password to auto-fetch smartphone models via DHCP" style="background: rgba(14, 165, 233, 0.15); border-color: rgba(14, 165, 233, 0.4); color: #38bdf8;">🔑 Router Login</button>
+          </div>
         </div>
 
         <!-- Sprint 6: explains why a phone is still unnamed -->
@@ -217,22 +237,6 @@
           </div>
         </section>
 
-        <!-- TIER 2: Top PC Bandwidth Hogs (Live Speed per App) -->
-        <section class="card hogs-card">
-          <div class="card-header">
-            <div class="header-left">
-              <div>
-                <h2 class="card-title">🔥 Top PC Bandwidth Hogs (Live Speed per App)</h2>
-                <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;">Control software consuming your network in real time • Instant Pause & 1-Click Stop</div>
-              </div>
-            </div>
-            <span id="hogs-count-badge" class="badge badge-amber">Active</span>
-          </div>
-
-          <div class="hogs-list" id="hogs-container">
-            <div class="loading-state">Analyzing active network processes...</div>
-          </div>
-        </section>
         <!-- Wi-Fi Radar & Speed Ceiling -->
         <section class="card wifi-card">
           <div class="card-header">
@@ -489,6 +493,55 @@
             <div style="display: flex; gap: 8px;">
               <button onclick="closeOutageModal()" class="btn-secondary">Close</button>
               <button onclick="copyOutageReport()" class="btn-boost" style="background: linear-gradient(135deg, #0284c7, #2563eb);">📋 Copy ISP Report</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- Router Credentials Modal (For DHCP phone names & real kick) -->
+      <div id="router-login-modal" class="modal-overlay hidden">
+        <div class="modal-card" style="max-width: 480px;">
+          <div class="modal-header">
+            <div>
+              <span class="badge badge-cyan" style="font-size: 10px; margin-bottom: 4px; display: inline-block;">HARDWARE ACCESS</span>
+              <h3 style="margin: 0; font-size: 16px; color: #f8fafc;">🔑 Router Admin Login</h3>
+            </div>
+            <button onclick="closeRouterLoginModal()" class="btn-ghost">✕</button>
+          </div>
+          <div class="modal-body" style="padding: 16px 20px;">
+            <p style="font-size: 12px; color: #94a3b8; margin-bottom: 14px; line-height: 1.5;">
+              Enter your router login once. NetGuardian encrypts it with Windows DPAPI and reads your router's internal DHCP table to show real phone models (e.g. <em>realme-GT-6</em>) instead of generic placeholders.
+            </p>
+            <div style="display: flex; flex-direction: column; gap: 12px;">
+              <div>
+                <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 4px;">Router IP / Gateway</label>
+                <input id="router-login-host" type="text" class="input-field" readonly style="background: rgba(255,255,255,0.05); color: #cbd5e1;" value="192.168.100.1">
+              </div>
+              <div style="display: flex; gap: 10px;">
+                <div style="flex: 1;">
+                  <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 4px;">Username</label>
+                  <input id="router-login-user" type="text" class="input-field" placeholder="admin or telecomadmin" value="admin">
+                </div>
+                <div style="flex: 1;">
+                  <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 4px;">Vendor</label>
+                  <select id="router-login-vendor" class="input-field" style="height: 38px;">
+                    <option value="huawei">Huawei ONT (EchoLife)</option>
+                    <option value="tenda">Tenda Router</option>
+                    <option value="generic">Generic Router</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label style="font-size: 11px; color: #94a3b8; display: block; margin-bottom: 4px;">Password</label>
+                <input id="router-login-pass" type="password" class="input-field" placeholder="Router admin password">
+              </div>
+              <div id="router-login-feedback" style="font-size: 11px; min-height: 16px; margin-top: 2px;"></div>
+            </div>
+          </div>
+          <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: space-between;">
+            <button onclick="handleClearRouterCreds()" class="btn-ghost" style="color: #ef4444; font-size: 11px;" id="btn-clear-creds">Remove Credentials</button>
+            <div style="display: flex; gap: 8px;">
+              <button onclick="closeRouterLoginModal()" class="btn-secondary">Cancel</button>
+              <button id="btn-save-router-login" onclick="handleSaveRouterCreds()" class="btn-boost" style="background: linear-gradient(135deg, #0284c7, #2563eb);">Save & Auto-Name</button>
             </div>
           </div>
         </div>

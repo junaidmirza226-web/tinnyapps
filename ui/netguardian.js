@@ -70,10 +70,22 @@ async function checkRouterStatus() {
   if (!window.pywebview?.api) return;
   try {
     const r = await window.pywebview.api.get_router_status();
+    const cap = (window.pywebview.api.get_router_capabilities) ? await window.pywebview.api.get_router_capabilities() : null;
     const badge = document.getElementById("badge-router-status");
-    if (r && badge && r.learned) {
-      badge.innerHTML = `<span class="dot dot-green"></span> ROUTER: ${escapeHtml(r.model.toUpperCase())} (LINKED)`;
-      badge.title = `${r.model} Learned & Linked. Click to open Console.`;
+    if (badge) {
+      if (cap && cap.credentials_configured) {
+        badge.innerHTML = `<span class="dot dot-green"></span> ROUTER: AUTHENTICATED`;
+        badge.title = `${cap.adapter_label} logged in. Phone DHCP models active. Click to manage.`;
+        badge.onclick = () => openRouterLoginModal();
+      } else if (r && r.learned) {
+        badge.innerHTML = `<span class="dot dot-amber"></span> ROUTER: LOGIN NEEDED`;
+        badge.title = `${r.model} detected. Click to enter router login and auto-detect phone models.`;
+        badge.onclick = () => openRouterLoginModal();
+      } else {
+        badge.innerHTML = `<span class="dot dot-amber"></span> ROUTER: LOGIN NEEDED`;
+        badge.title = "Click to enter router login and auto-detect phone models.";
+        badge.onclick = () => openRouterLoginModal();
+      }
     }
   } catch (e) {}
 }
@@ -411,21 +423,39 @@ function updateTrafficWarningUI(alertData) {
   }
 }
 
+let _cachedHogs = [];
+
 function updateTopHogsUI(apps) {
+  _cachedHogs = apps || [];
   const container = document.getElementById("hogs-container");
   const countBadge = document.getElementById("hogs-count-badge");
+  const titleEl = document.getElementById("hogs-card-title");
+  const subEl = document.getElementById("hogs-card-sub");
   if (!container) return;
 
-  if (!apps || apps.length === 0) {
+  const displayApps = isAdvancedMode ? _cachedHogs : _cachedHogs.slice(0, 3);
+
+  if (titleEl) {
+    titleEl.innerText = isAdvancedMode
+      ? "🔥 Top PC Bandwidth Hogs (Live Speed per App)"
+      : "🔥 Top 3 PC Apps Eating Speed";
+  }
+  if (subEl) {
+    subEl.innerText = isAdvancedMode
+      ? "Control software consuming your network in real time • Instant Pause & 1-Click Stop"
+      : "Top 3 apps consuming your network in real time • Instant Pause & 1-Click Stop";
+  }
+
+  if (!displayApps || displayApps.length === 0) {
     container.innerHTML = `<div class="loading-state">No background apps heavily consuming network.</div>`;
     if (countBadge) countBadge.innerText = "0 Active";
     return;
   }
 
-  if (countBadge) countBadge.innerText = `${apps.length} Monitored`;
+  if (countBadge) countBadge.innerText = isAdvancedMode ? `${displayApps.length} Monitored` : `Top ${displayApps.length}`;
   container.innerHTML = "";
 
-  apps.forEach(app => {
+  displayApps.forEach(app => {
     const row = document.createElement("div");
     row.className = "hog-row";
 
@@ -1085,6 +1115,11 @@ function applyAdvancedMode() {
     btn.classList.toggle("active", isAdvancedMode);
     btn.setAttribute("aria-expanded", isAdvancedMode ? "true" : "false");
   }
+
+  // Refresh hogs list to switch between Top 3 and All Monitored
+  if (_cachedHogs && _cachedHogs.length > 0) {
+    updateTopHogsUI(_cachedHogs);
+  }
 }
 
 window.toggleAdvancedMode = function() {
@@ -1340,3 +1375,87 @@ async function handleExportIspReport() {
     if (btn) { btn.disabled = false; btn.innerText = "📄 ISP Report"; }
   }
 }
+
+// Router Credentials Modal Handlers
+window.openRouterLoginModal = async function() {
+  const modal = document.getElementById("router-login-modal");
+  const hostInput = document.getElementById("router-login-host");
+  const userInput = document.getElementById("router-login-user");
+  const vendorSelect = document.getElementById("router-login-vendor");
+  const feedback = document.getElementById("router-login-feedback");
+  if (feedback) feedback.innerHTML = "";
+
+  if (window.pywebview?.api) {
+    try {
+      const cap = await window.pywebview.api.get_router_capabilities();
+      if (cap) {
+        if (hostInput && cap.gateway_ip) hostInput.value = cap.gateway_ip;
+        if (userInput && cap.username) userInput.value = cap.username;
+        if (vendorSelect && cap.vendor) vendorSelect.value = cap.vendor;
+      }
+    } catch (e) {}
+  }
+  if (modal) modal.classList.remove("hidden");
+};
+
+window.closeRouterLoginModal = function() {
+  const modal = document.getElementById("router-login-modal");
+  if (modal) modal.classList.add("hidden");
+};
+
+window.handleSaveRouterCreds = async function() {
+  const user = document.getElementById("router-login-user")?.value.trim();
+  const pass = document.getElementById("router-login-pass")?.value || "";
+  const vendor = document.getElementById("router-login-vendor")?.value || "huawei";
+  const feedback = document.getElementById("router-login-feedback");
+  const btn = document.getElementById("btn-save-router-login");
+
+  if (!user || !pass) {
+    if (feedback) feedback.innerHTML = `<span style="color: #f87171;">⚠️ Username and Password are required.</span>`;
+    return;
+  }
+
+  if (!window.pywebview?.api) return;
+
+  try {
+    if (btn) btn.innerText = "Connecting...";
+    if (feedback) feedback.innerHTML = `<span style="color: #38bdf8;">Saving credentials securely and testing login...</span>`;
+
+    const saveRes = await window.pywebview.api.save_router_credentials(user, pass, vendor);
+    if (!saveRes.ok) {
+      if (feedback) feedback.innerHTML = `<span style="color: #f87171;">⚠️ Failed to save: ${escapeHtml(saveRes.message || "Error")}</span>`;
+      if (btn) btn.innerText = "Save & Auto-Name";
+      return;
+    }
+
+    // Test router login
+    const loginRes = await window.pywebview.api.test_router_login();
+    if (loginRes.ok) {
+      if (feedback) feedback.innerHTML = `<span style="color: #34d399;">✅ Connected! Reading DHCP table for phone models...</span>`;
+      await window.pywebview.api.get_dhcp_client_names(true);
+      setTimeout(() => {
+        loadInitialDevices(true);
+        closeRouterLoginModal();
+        showFeedback("Router connected! Real phone model names updating.");
+      }, 1500);
+    } else {
+      if (feedback) feedback.innerHTML = `<span style="color: #fbbf24;">⚠️ Credentials saved in DPAPI, but router responded: ${escapeHtml(loginRes.message || "Invalid login")}</span>`;
+    }
+  } catch (err) {
+    if (feedback) feedback.innerHTML = `<span style="color: #f87171;">Error: ${escapeHtml(err.message)}</span>`;
+  } finally {
+    if (btn) btn.innerText = "Save & Auto-Name";
+    checkRouterStatus();
+  }
+};
+
+window.handleClearRouterCreds = async function() {
+  if (!confirm("Are you sure you want to remove saved router credentials?")) return;
+  if (!window.pywebview?.api) return;
+  try {
+    const res = await window.pywebview.api.clear_router_credentials();
+    showFeedback(res.message || "Router credentials removed.");
+    closeRouterLoginModal();
+    checkRouterStatus();
+  } catch (e) {}
+};

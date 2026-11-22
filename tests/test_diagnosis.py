@@ -21,14 +21,13 @@ from core.network_telemetry import NetworkTelemetry
 # rather than pretending they are module constants.
 _src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          "core", "network_telemetry.py"), encoding="utf-8").read()
+# Check that unified green/crit thresholds are declared in get_relay_stages
 import re as _re
-m = _re.search(r"H1_WARN,\s*H2_WARN,\s*H3_WARN,\s*H4_WARN\s*=\s*"
-               r"([\d.]+),\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)", _src)
+m = _re.search(r"H3_GREEN,\s*H3_CRIT\s*=\s*([\d.]+),\s*([\d.]+)", _src)
 t(m is not None, "relay thresholds are declared")
 if m:
     vals = [float(x) for x in m.groups()]
-    t(vals == [40.0, 30.0, 120.0, 150.0],
-      "thresholds are 40 / 30 / 120 / 150 ms", vals)
+    t(vals == [50.0, 120.0], "Hop 3 thresholds aligned with UI (50 ms warn / 120 ms crit)", vals)
 
 # ---------------------------------------------------------------------
 print("\n=== USABLE THROUGHPUT CEILING ===\n")
