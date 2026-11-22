@@ -10,7 +10,7 @@ import time
 import subprocess
 import traceback
 
-WORKSPACE = r"c:\Users\junai\tinnyapps"
+WORKSPACE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, WORKSPACE)
 
 def log_pass(title):
@@ -34,8 +34,8 @@ def test_syntax():
         py_compile.compile(full_path, doraise=True)
         print(f"  ✅ Python Syntax OK: {pf}")
 
-    # 2. JavaScript syntax via node
-    res = subprocess.run(["node", "-c", os.path.join(WORKSPACE, "ui", "netguardian.js")], capture_output=True, text=True)
+    # 2. JavaScript syntax check
+    res = subprocess.run(["node", "--check", os.path.join(WORKSPACE, "ui", "netguardian.js")], capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"JavaScript Syntax Error:\n{res.stderr}")
     print("  ✅ JavaScript Syntax OK: ui/netguardian.js")
@@ -86,6 +86,9 @@ def test_telemetry_live():
     print(f"  ✅ Relay Engine Live: Hop 1 ({stages['hop1']['target']}) = {stages['hop1']['ms']} ms | Status: {stages['overall_status']}")
     devs = telem.scan_connected_devices()
     print(f"  ✅ ARP Radar Live: {len(devs)} active network devices detected.")
+    from core.process_monitor import ProcessMonitor
+    hogs = ProcessMonitor.get_top_bandwidth_apps()
+    print(f"  ✅ Process Bandwidth Engine Live: {len(hogs)} top network apps monitored.")
     telem._stop_event.set()
 
 def main():

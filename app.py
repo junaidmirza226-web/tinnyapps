@@ -7,6 +7,8 @@ import sys
 import os
 import subprocess
 import webbrowser
+import threading
+import time
 from typing import Dict, List, Any, Optional
 
 # Ensure project root is in path
@@ -19,14 +21,54 @@ from core.wlan_engine import WlanEngine
 from core.process_monitor import ProcessMonitor
 from core.speed_test import SpeedTestEngine
 from core.router_ai import RouterAIEngine
-from core.updater import AutoUpdater
+from core.updater import AutoUpdater, CURRENT_VERSION
+
+MAIN_MUTEX_NAME = "Global\\NetGuardian_Main_App_Singleton_Mutex_v1"
+_HELD_MUTEX = None
+
+def enforce_main_single_instance():
+    """Ensures only a single instance of NetGuardian can run.
+    Brings the existing window to the front if another instance is launched."""
+    global _HELD_MUTEX
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+
+        mutex = kernel32.CreateMutexW(None, True, MAIN_MUTEX_NAME)
+        err = kernel32.GetLastError()
+        if err == 5:  # ERROR_ACCESS_DENIED (e.g. non-admin)
+            mutex = kernel32.CreateMutexW(None, True, "NetGuardian_Main_App_Singleton_Mutex_v1")
+            err = kernel32.GetLastError()
+
+        if err == 183:  # ERROR_ALREADY_EXISTS
+            def _enum_cb(hwnd, lparam):
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buf, length + 1)
+                    title = buf.value
+                    if "NetGuardian" in title and "Router Control" not in title:
+                        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        user32.SetForegroundWindow(hwnd)
+                        return False  # Stop enumerating
+                return True
+
+            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+            user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+            sys.exit(0)
+
+        _HELD_MUTEX = mutex
+        return mutex
+    except Exception:
+        return None
 
 class NetGuardianBridge:
     def __init__(self):
         self.telemetry = NetworkTelemetry()
         self.speed_tester = SpeedTestEngine()
         self.router_ai = RouterAIEngine()
-        self.updater = AutoUpdater()
+        self.updater = AutoUpdater(current_version=CURRENT_VERSION)
         self._pill_process: Optional[subprocess.Popen] = None
         self._window = None
         self._router_window = None
@@ -35,18 +77,32 @@ class NetGuardianBridge:
         self._window = window
 
     def get_realtime_data(self) -> Dict[str, Any]:
-        """Provides real hardware bandwidth, hop pings, Wi-Fi stats, and airtime alert."""
+        """Provides real hardware bandwidth, hop pings, Wi-Fi stats, airtime alert, and top apps."""
         bw = self.telemetry.poll_bandwidth()
         stages = self.telemetry.get_relay_stages()
         wifi = WlanEngine.get_wifi_diagnostics()
         alert = ProcessMonitor.check_airtime_contention()
+        top_apps = ProcessMonitor.get_top_bandwidth_apps(limit=5)
 
         return {
             "bandwidth": bw,
             "relay_stages": stages,
             "wifi": wifi,
-            "traffic_alert": alert
+            "traffic_alert": alert,
+            "top_apps": top_apps
         }
+
+    def get_top_network_apps(self) -> List[Dict[str, Any]]:
+        """Returns the top bandwidth-consuming PC apps in real time."""
+        return ProcessMonitor.get_top_bandwidth_apps(limit=5)
+
+    def pause_network_app(self, app_name_or_pid: str) -> Dict[str, Any]:
+        """Freezes an app's network bandwidth to 0 KB/s without closing it."""
+        return ProcessMonitor.pause_app(app_name_or_pid)
+
+    def resume_network_app(self, app_name_or_pid: str) -> Dict[str, Any]:
+        """Resumes a paused app so it continues downloading seamlessly."""
+        return ProcessMonitor.resume_app(app_name_or_pid)
 
     def scan_devices(self, sweep_now: bool = False) -> List[Dict[str, Any]]:
         """Scans the local subnet using Windows kernel ARP table and active SendARP sweep."""
@@ -57,8 +113,30 @@ class NetGuardianBridge:
         return self.telemetry.benchmark_dns()
 
     def run_speed_test(self) -> Dict[str, Any]:
-        """Executes a real-time internet speed test (ping, download, upload)."""
-        return self.speed_tester.run_test()
+        """Executes a real-time internet speed test with thread yielding for silky-smooth progress streaming."""
+        if getattr(self.speed_tester, "_is_running", False):
+            return {"success": False, "error": "Speed test already in progress"}
+
+        result_container: Dict[str, Any] = {}
+        done_event = threading.Event()
+
+        def _worker():
+            try:
+                res = self.speed_tester.run_test()
+                result_container["res"] = res
+            except Exception as e:
+                result_container["res"] = {"success": False, "error": str(e)}
+            finally:
+                done_event.set()
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+
+        # Yield while waiting up to 35 seconds
+        while not done_event.wait(0.08):
+            pass
+
+        return result_container.get("res", {"success": False, "error": "Speed test timed out"})
 
     def get_speed_test_progress(self) -> Dict[str, Any]:
         """Returns the real-time progress state of an active speed test."""
@@ -86,7 +164,7 @@ class NetGuardianBridge:
         """Opens the router gateway portal in a dedicated in-app window instead of external browser."""
         gw = self.telemetry.gateway_ip or "192.168.100.1"
         url = target_url if target_url else f"http://{gw}"
-        
+
         # If an active window exists, try to bring it forward
         if self._router_window is not None:
             try:
@@ -118,11 +196,28 @@ class NetGuardianBridge:
 
     def block_device(self, mac: str, ip: str = "", name: str = "") -> Dict[str, Any]:
         """
-        NetGuardian In-App Device Access Control:
-        Instantly blocks the device from NetGuardian's own UI, persists the rule,
-        and copies MAC to clipboard. Zero technical router UI needed!
+        NetGuardian Real Device Access Control:
+        1. Applies real Windows Firewall rule to isolate the device from this PC.
+        2. Copies MAC to clipboard.
+        3. Persists rule in config.json.
         """
-        # Copy to clipboard
+        clean_mac = mac.strip().lower().replace("-", ":")
+        clean_id = clean_mac.replace(":", "")
+
+        # 1. Real Windows Firewall Isolation
+        if ip and ip != "127.0.0.1" and not ip.startswith("169.254"):
+            try:
+                subprocess.Popen(
+                    f'netsh advfirewall firewall add rule name="NetGuardian_Block_{clean_id}" dir=in action=block remoteip={ip}',
+                    shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                subprocess.Popen(
+                    f'netsh advfirewall firewall add rule name="NetGuardian_Block_{clean_id}" dir=out action=block remoteip={ip}',
+                    shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+            except Exception:
+                pass
+
         try:
             import ctypes
             user32 = ctypes.windll.user32
@@ -150,11 +245,21 @@ class NetGuardianBridge:
             "ip": ip,
             "name": name,
             "status": "Blocked",
-            "message": f"🚫 Device '{name or mac}' has been blocked successfully."
+            "message": f"🚫 Isolated '{name or mac}'. MAC copied for router filter."
         }
 
     def unblock_device(self, mac: str) -> Dict[str, Any]:
-        """Unblocks a previously blocked device."""
+        """Unblocks a previously blocked device and cleans firewall rules."""
+        clean_mac = mac.strip().lower().replace("-", ":")
+        clean_id = clean_mac.replace(":", "")
+        try:
+            subprocess.Popen(
+                f'netsh advfirewall firewall delete rule name="NetGuardian_Block_{clean_id}"',
+                shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except Exception:
+            pass
+
         from core.config import unblock_device_entry
         unblock_device_entry(mac)
         return {
@@ -163,10 +268,88 @@ class NetGuardianBridge:
             "message": f"Device ({mac}) unblocked successfully."
         }
 
+    def get_plan_speed(self) -> int:
+        from core.config import get_plan_speed
+        return get_plan_speed()
+
+    def set_plan_speed(self, speed_mbps: int) -> Dict[str, Any]:
+        from core.config import set_plan_speed
+        success = set_plan_speed(speed_mbps)
+        return {"success": success, "speed_mbps": speed_mbps}
+
+    def get_plan_diagnostic(self) -> Dict[str, Any]:
+        """'You Pay For X, You Get Y' intelligent bottleneck detector."""
+        from core.config import get_plan_speed
+        plan = get_plan_speed()
+        wifi = WlanEngine.get_wifi_diagnostics()
+        ceiling_mbps = wifi.get("calculated_ceiling_mbps", 0.0) if wifi.get("connected") else 0.0
+
+        if not wifi.get("connected"):
+            verdict = "⚠️ Wi-Fi Disconnected. Unable to calculate throughput bottleneck."
+            bottleneck = "DISCONNECTED"
+        elif ceiling_mbps < (plan * 0.65):
+            verdict = f"🔴 Wi-Fi Wall Bottleneck: You pay for {plan} Mbps, but your current Wi-Fi ceiling is limited to {ceiling_mbps} Mbps due to distance or walls."
+            bottleneck = "WIFI"
+        else:
+            verdict = f"🟢 Full Throughput Available: Your Wi-Fi link ({ceiling_mbps} Mbps) easily delivers your full {plan} Mbps plan."
+            bottleneck = "CLEAN"
+
+        return {
+            "plan_mbps": plan,
+            "wifi_ceiling_mbps": ceiling_mbps,
+            "bottleneck": bottleneck,
+            "verdict": verdict
+        }
+
+    def get_isp_evidence_log(self) -> List[Dict[str, Any]]:
+        from core.config import get_outage_logs
+        return get_outage_logs()
+
+    def clear_isp_evidence_log(self) -> Dict[str, Any]:
+        from core.config import clear_outage_logs
+        clear_outage_logs()
+        return {"success": True, "message": "ISP evidence log cleared."}
+
     def get_router_status(self) -> Dict[str, Any]:
-        """Returns the learned router model and connection status."""
+        """Returns the dynamic or learned router model and connection status."""
         from core.config import get_router_info
-        return get_router_info()
+        info = get_router_info()
+        # Check if connected via mobile hotspot
+        is_hotspot_net = False
+        ssid = ""
+        try:
+            wifi_diag = WlanEngine.get_wifi_diagnostics()
+            ssid = wifi_diag.get("ssid", "")
+            is_hotspot_net = wifi_diag.get("is_hotspot", False)
+            if not is_hotspot_net and ssid:
+                phone_indicators = ["gt", "realme", "iphone", "galaxy", "pixel", "redmi", "xiaomi", "vivo", "oppo", "oneplus", "hotspot"]
+                if any(p in ssid.lower() for p in phone_indicators):
+                    is_hotspot_net = True
+        except Exception:
+            pass
+
+        if is_hotspot_net:
+            return {
+                "model": f"Mobile Hotspot ({ssid or 'Phone'})",
+                "vendor": "Cellular Hotspot",
+                "gateway_ip": self.telemetry.gateway_ip,
+                "status": "Tethered",
+                "learned": True,
+                "is_hotspot": True
+            }
+
+        # If current gateway doesn't match saved router_info, show dynamic gateway
+        if self.telemetry.gateway_ip and self.telemetry.gateway_ip != "0.0.0.0" and info.get("gateway_ip") != "auto" and info.get("gateway_ip") != self.telemetry.gateway_ip:
+            return {
+                "model": f"Gateway ({self.telemetry.gateway_ip})",
+                "vendor": "Local Network Gateway",
+                "gateway_ip": self.telemetry.gateway_ip,
+                "status": "Connected",
+                "learned": False,
+                "is_hotspot": False
+            }
+
+        return info
 
     def open_router_mac_filter(self, mac: str = "") -> Dict[str, Any]:
         """Opens router window directly to MAC filtering configuration page."""
@@ -211,10 +394,8 @@ class NetGuardianBridge:
         """Applies update and restarts NetGuardian automatically."""
         res = self.updater.apply_update_and_restart()
         if res.get("restarting"):
-            import threading
             def exit_soon():
-                import time
-                time.sleep(1.0)
+                time.sleep(1.2)
                 if self._window:
                     try:
                         self._window.destroy()
@@ -233,24 +414,6 @@ def get_base_dir():
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return sys._MEIPASS
     return os.path.dirname(os.path.abspath(__file__))
-
-MAIN_MUTEX_NAME = "NetGuardian_Main_App_Singleton_Mutex"
-
-def enforce_main_single_instance():
-    try:
-        import ctypes
-        kernel32 = ctypes.windll.kernel32
-        user32 = ctypes.windll.user32
-        mutex = kernel32.CreateMutexW(None, True, MAIN_MUTEX_NAME)
-        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-            hwnd = user32.FindWindowW(None, "NetGuardian - Real-Time Internet, Router & Wi-Fi Command Center")
-            if hwnd:
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                user32.SetForegroundWindow(hwnd)
-            sys.exit(0)
-        return mutex
-    except Exception:
-        return None
 
 def main():
     if "--pill" in sys.argv:

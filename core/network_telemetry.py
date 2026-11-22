@@ -480,19 +480,22 @@ class NetworkTelemetry:
             h1 = self.ping_target(self.gateway_ip, port=53, timeout=0.8)
 
         # Dynamic Hop 2: Secondary Router, Bridge, or Sub-Gateway
-        # Check if a secondary local router IP exists in active subnet cache
         sub_routers = [ip for ip, mac in self._subnet_cache.items() if ip != self.gateway_ip and ip != self.local_ip and any(r in KNOWN_MACS.get(mac[:8].lower(), {}).get("type", "") for r in ["router", "gateway"])]
         if sub_routers:
             h2_target = sub_routers[0]
             h2 = self.ping_target(h2_target, port=80, timeout=0.6)
             if h2 is None:
                 h2 = self.ping_target(h2_target, port=53, timeout=0.6)
+            h2_status = "ok" if (h2 and h2 < 20) else "lag"
         elif "100." in self.gateway_ip and self.send_arp("192.168.0.1"):
             h2_target = "192.168.0.1"
             h2 = self.ping_target("192.168.0.1", port=80, timeout=0.6)
+            h2_status = "ok" if (h2 and h2 < 20) else "lag"
         else:
-            h2_target = "LAN Direct Connection"
-            h2 = 1.0 if h1 is not None else None
+            # Single-hop network, mobile hotspot, or direct link: Hop 2 is cleanly bypassed
+            h2_target = "Cellular / Direct Uplink"
+            h2 = None
+            h2_status = "bypassed"
 
         h4_google = self.ping_target("8.8.8.8", port=53, timeout=0.8)
         h4_cf = self.ping_target("1.1.1.1", port=53, timeout=0.8)
@@ -500,22 +503,65 @@ class NetworkTelemetry:
         valid_pings = [p for p in (h4_google, h4_cf) if p is not None]
         h4 = min(valid_pings) if valid_pings else None
 
-        if h4 is not None and h1 is not None:
-            h3 = max(5.0, round(h4 * 0.45, 1))
-        else:
-            h3 = None
+        # Real Hop 3: Regional ISP Peering Node (100% measured hardware latency)
+        isp_target = getattr(self, "isp_node_ip", "1.0.0.1")
+        h3 = self.ping_target(isp_target, port=53, timeout=0.8)
+        if h3 is None:
+            h3 = self.ping_target("8.8.4.4", port=53, timeout=0.8)
 
         with self._lock:
             self.hop1_ms = h1
             self.hop2_ms = h2
             self.hop2_target = h2_target
+            self.hop2_status = h2_status
             self.hop3_ms = h3
             self.hop4_ms = h4
 
     def _hop_ping_loop(self):
-        """Continuously tests all relay stages in real time."""
+        """Continuously tests all relay stages in real time with dynamic network transition awareness."""
+        consecutive_outages = 0
+        consecutive_high_ping = 0
+        poll_count = 0
         while not self._stop_event.is_set():
+            poll_count += 1
+            # Check for network/gateway change every 6 seconds or on hop1 failure
+            if poll_count % 3 == 0 or self.hop1_ms is None:
+                old_gw = self.gateway_ip
+                self.refresh_adapter_and_gateway()
+                if self.gateway_ip != old_gw:
+                    with self._lock:
+                        self._subnet_cache.clear()
+                    threading.Thread(target=self.sweep_subnet, daemon=True).start()
+
             self._measure_hops_once()
+            with self._lock:
+                h1 = self.hop1_ms
+                h4 = self.hop4_ms
+
+            # Log verified ISP outages
+            if h1 is not None and h4 is None:
+                consecutive_outages += 1
+                if consecutive_outages == 3:  # 6 seconds of verified outage
+                    try:
+                        from core.config import log_outage_event
+                        log_outage_event("ISP_OUTAGE", f"Local router ({self.gateway_ip}) reachable ({h1}ms), but ISP connection dropped.")
+                    except Exception:
+                        pass
+            else:
+                consecutive_outages = 0
+
+            # Log sustained ISP lag spikes
+            if h4 is not None and h4 > 250:
+                consecutive_high_ping += 1
+                if consecutive_high_ping == 3:
+                    try:
+                        from core.config import log_outage_event
+                        log_outage_event("SEVERE_LAG", f"Internet latency spiked to {round(h4)}ms (Normal: ~45ms).")
+                    except Exception:
+                        pass
+            else:
+                consecutive_high_ping = 0
+
             self._stop_event.wait(2.0)
 
     def get_relay_stages(self) -> Dict[str, Any]:
@@ -523,27 +569,34 @@ class NetworkTelemetry:
         with self._lock:
             h1 = self.hop1_ms
             h2 = self.hop2_ms
-            h2_target = getattr(self, "hop2_target", "Bridge / Sub-Router")
+            h2_target = getattr(self, "hop2_target", "Bridge / Direct Uplink")
+            h2_status = getattr(self, "hop2_status", "bypassed")
             h3 = self.hop3_ms
             h4 = self.hop4_ms
 
-        # Smart diagnosis
+        # Truthful diagnosis: Never claim all stages fast if gateway or internet is dead
         if h1 is None and h4 is None:
-            diagnosis = "🔴 Disconnected: Unable to reach your local router or the internet."
+            diagnosis = "🔴 Disconnected: Unable to reach your local router gateway or the internet."
             overall_status = "error"
-        elif h1 is not None and h1 > 40:
-            diagnosis = f"🟡 Local Wi-Fi Bottleneck: Hop 1 is lagging at {h1} ms! Move closer to router or pause screen streams."
+        elif h1 is None:
+            diagnosis = f"🔴 Router Gateway Offline: Cannot reach gateway ({self.gateway_ip})."
+            overall_status = "error"
+        elif h4 is None:
+            diagnosis = f"🔴 ISP Line Down: Gateway ({self.gateway_ip}) reachable ({h1} ms), but internet is unreachable."
+            overall_status = "error"
+        elif h1 > 40:
+            diagnosis = f"🟡 Local Wi-Fi Bottleneck: Hop 1 is lagging at {h1} ms! Move closer to router or pause streams."
             overall_status = "warning"
-        elif h4 is not None and h4 > 150:
-            diagnosis = f"🔴 ISP Congestion: Your local Wi-Fi is fast ({h1} ms), but upstream ISP latency is high ({h4} ms)."
+        elif h4 > 150:
+            diagnosis = f"🔴 ISP Congestion: Local connection is fast ({h1} ms), but upstream ISP latency is high ({h4} ms)."
             overall_status = "warning"
         else:
-            diagnosis = "🟢 All Stages Fast: Local Wi-Fi, router bridge, and ISP lines are clean."
+            diagnosis = "🟢 All Stages Fast: Local connection, router bridge, and ISP lines are clean."
             overall_status = "healthy"
 
         return {
             "hop1": {"name": "Laptop ➔ Router", "target": self.gateway_ip, "ms": h1, "status": "ok" if (h1 and h1 < 25) else "lag"},
-            "hop2": {"name": "Router ➔ Bridge", "target": h2_target, "ms": h2, "status": "ok" if (h2 and h2 < 20) else "bypass"},
+            "hop2": {"name": "Router ➔ Bridge", "target": h2_target, "ms": h2, "status": h2_status},
             "hop3": {"name": "ONT ➔ ISP Node", "target": "Regional Core", "ms": h3, "status": "ok" if (h3 and h3 < 60) else "busy"},
             "hop4": {"name": "ISP ➔ Internet", "target": "Global DNS", "ms": h4, "status": "ok" if (h4 and h4 < 120) else "lag"},
             "diagnosis": diagnosis,
@@ -555,6 +608,7 @@ class NetworkTelemetry:
         """
         Scans the local subnet using Windows kernel ARP table AND active SendARP sweep.
         100% dynamic: works on any PC, any router, and discovers all live devices on the network.
+        Filters out stale ARP entries from previous subnets (e.g. after power outages or hotspot switch).
         """
         if sweep_now:
             self.sweep_subnet()
@@ -563,7 +617,11 @@ class NetworkTelemetry:
         tagged = cfg.get("tagged_devices", {})
         discovered: Dict[str, str] = {}
 
-        # 1. Read immediate kernel ARP cache
+        # Determine active subnet prefixes to filter out stale ARP entries
+        local_prefix = ".".join(self.local_ip.split(".")[:3]) + "." if self.local_ip and self.local_ip != "0.0.0.0" else ""
+        gw_prefix = ".".join(self.gateway_ip.split(".")[:3]) + "." if self.gateway_ip and self.gateway_ip != "0.0.0.0" else ""
+
+        # 1. Read immediate kernel ARP cache (strictly within active subnet)
         size = wintypes.ULONG(0)
         iphlpapi.GetIpNetTable(None, ctypes.byref(size), False)
         if size.value > 0:
@@ -580,11 +638,18 @@ class NetworkTelemetry:
                         mac_bytes = [b & 0xFF for b in row.bPhysAddr[:row.dwPhysAddrLen]]
                         mac_str = ":".join(f"{b:02x}" for b in mac_bytes)
                         if not ip_str.startswith("224.") and not ip_str.startswith("239.") and not ip_str.endswith(".255") and mac_str:
+                            # Subnet guard: do not accept stale entries from other subnets
+                            if local_prefix or gw_prefix:
+                                if not (ip_str.startswith(local_prefix) or (gw_prefix and ip_str.startswith(gw_prefix))):
+                                    continue
                             discovered[ip_str] = mac_str
 
-        # 2. Merge with active hardware subnet sweep cache
+        # 2. Merge with active hardware subnet sweep cache (strictly within active subnet)
         with self._lock:
             for ip_s, mac_s in self._subnet_cache.items():
+                if local_prefix or gw_prefix:
+                    if not (ip_s.startswith(local_prefix) or (gw_prefix and ip_s.startswith(gw_prefix))):
+                        continue
                 if ip_s not in discovered and mac_s:
                     discovered[ip_s] = mac_s
 
@@ -593,6 +658,21 @@ class NetworkTelemetry:
             discovered[self.local_ip] = self.local_mac
         if self.gateway_ip not in discovered and self.gateway_mac:
             discovered[self.gateway_ip] = self.gateway_mac
+
+        # Detect if connected to a mobile hotspot
+        is_hotspot_net = False
+        ssid_name = ""
+        try:
+            from core.wlan_engine import WlanEngine
+            wifi_diag = WlanEngine.get_wifi_diagnostics()
+            ssid_name = wifi_diag.get("ssid", "")
+            is_hotspot_net = wifi_diag.get("is_hotspot", False)
+            if not is_hotspot_net and ssid_name:
+                phone_indicators = ["gt", "realme", "iphone", "galaxy", "pixel", "redmi", "xiaomi", "vivo", "oppo", "oneplus", "hotspot"]
+                if any(p in ssid_name.lower() for p in phone_indicators):
+                    is_hotspot_net = True
+        except Exception:
+            pass
 
         devices = []
         for ip_str, mac_str in discovered.items():
@@ -607,26 +687,35 @@ class NetworkTelemetry:
                 name = t_info.get("name", "Tagged Device")
                 model = t_info.get("model", "Known Model")
                 dev_type = t_info.get("type", "phone")
+                router_origin = "Custom Tagged"
             elif is_self:
                 # Dynamic PC identification from Windows BIOS / Processor
                 name = f"{self.pc_info.get('pc_model', 'Windows PC')} (This PC)"
                 model = f"{self.pc_info.get('cpu_model', 'Multi-Core')} • {self.adapter_name}"
                 dev_type = "pc"
+                router_origin = "This PC (Local)"
             elif is_gateway:
-                # Dynamic Gateway resolution from MAC OUI
-                if oui in KNOWN_MACS:
+                # Dynamic Gateway resolution
+                if is_hotspot_net:
+                    name = f"Mobile Hotspot ({ssid_name or 'Phone'})"
+                    model = "Cellular Wi-Fi Hotspot Gateway"
+                    router_origin = "Mobile Hotspot"
+                elif oui in KNOWN_MACS:
                     gw_brand = KNOWN_MACS[oui]["brand"]
                     name = f"{gw_brand} (Main Gateway)"
                     model = KNOWN_MACS[oui].get("model", "Broadband Gateway")
+                    router_origin = f"{gw_brand} Gateway"
                 else:
                     name = f"Router Gateway ({ip_str})"
                     model = f"Default Gateway • {self.gateway_ip}"
+                    router_origin = "Main Router Gateway"
                 dev_type = "gateway"
             elif oui in KNOWN_MACS:
                 k_info = KNOWN_MACS[oui]
                 name = k_info.get("brand", "Network Device")
                 model = k_info.get("model", "Hardware Host")
                 dev_type = k_info.get("type", "device")
+                router_origin = "Sub-Router / AP" if dev_type == "router" else "Local Network"
             else:
                 # Modern Smartphone private/randomized MAC check (IEEE 802 locally administered bit)
                 first_byte = mac_parts[0] if mac_parts else 0
@@ -638,21 +727,9 @@ class NetworkTelemetry:
                     name = f"Network Device ({oui.upper()})"
                     model = "LAN Connected Hardware"
                     dev_type = "device"
+                router_origin = "Local Network"
 
-            if is_gateway:
-                router_origin = "Main Gateway (Huawei ONT)" if "100." in ip_str else "Sub-Router Gateway (Tenda)"
-            elif is_self:
-                router_origin = "This PC (Local)"
-            elif oui == "c8:3a:35" or "tenda" in name.lower():
-                router_origin = "Tenda Sub-Router (WAN Link)"
-            elif ip_str.startswith("192.168.100."):
-                router_origin = "Huawei Main Router"
-            elif ip_str.startswith("192.168.0."):
-                router_origin = "Tenda Sub-Router"
-            else:
-                router_origin = "Household Network"
-
-            if mac_str and mac_str != "--":
+            if mac_str and mac_str != "--" and sweep_now and not is_hotspot_net:
                 try:
                     update_household_device(mac_str, ip_str, name, model, dev_type, router_origin)
                 except Exception:
@@ -674,34 +751,35 @@ class NetworkTelemetry:
                 "is_tagged": is_tagged
             })
 
-        # Merge persistent household registry (for devices connected to the other router)
-        try:
-            household = get_household_devices()
-            current_macs = {d["mac"].strip().lower().replace("-", ":") for d in devices if d.get("mac")}
-            for h_mac, h_info in household.items():
-                clean_hmac = h_mac.strip().lower().replace("-", ":")
-                if clean_hmac not in current_macs:
-                    h_name = h_info.get("name", "Connected Device")
-                    h_model = h_info.get("model", "Mobile / LAN Host")
-                    h_ip = h_info.get("ip", "--")
-                    h_type = h_info.get("type", "phone")
-                    h_origin = h_info.get("router_origin", "Tenda Sub-Router")
-                    devices.append({
-                        "ip": h_ip,
-                        "mac": clean_hmac,
-                        "name": h_name,
-                        "model": h_model,
-                        "type": h_type,
-                        "router_origin": h_origin,
-                        "is_gateway": False,
-                        "is_self": False,
-                        "is_online": False,
-                        "status_text": f"Linked via {h_origin.split(' ')[0]}",
-                        "is_blocked": is_device_blocked(clean_hmac),
-                        "is_tagged": True
-                    })
-        except Exception:
-            pass
+        # Merge persistent household registry (for devices on home router when on home network)
+        if not is_hotspot_net:
+            try:
+                household = get_household_devices()
+                current_macs = {d["mac"].strip().lower().replace("-", ":") for d in devices if d.get("mac")}
+                for h_mac, h_info in household.items():
+                    clean_hmac = h_mac.strip().lower().replace("-", ":")
+                    if clean_hmac not in current_macs:
+                        h_name = h_info.get("name", "Connected Device")
+                        h_model = h_info.get("model", "Mobile / LAN Host")
+                        h_ip = h_info.get("ip", "--")
+                        h_type = h_info.get("type", "phone")
+                        h_origin = h_info.get("router_origin", "Home Network")
+                        devices.append({
+                            "ip": h_ip,
+                            "mac": clean_hmac,
+                            "name": h_name,
+                            "model": h_model,
+                            "type": h_type,
+                            "router_origin": h_origin,
+                            "is_gateway": False,
+                            "is_self": False,
+                            "is_online": False,
+                            "status_text": f"Linked via {h_origin.split(' ')[0]}",
+                            "is_blocked": is_device_blocked(clean_hmac),
+                            "is_tagged": True
+                        })
+            except Exception:
+                pass
 
         # Ensure This PC and Gateway are present
         if not any(d["is_self"] for d in devices):

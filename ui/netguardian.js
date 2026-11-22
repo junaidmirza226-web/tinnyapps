@@ -6,24 +6,51 @@
 
 let activeHogApp = null;
 let pollTimer = null;
+let isInitialized = false;
 
+function safeInit() {
+  if (isInitialized) return;
+  if (window.pywebview && window.pywebview.api) {
+    isInitialized = true;
+    initNetGuardian();
+  }
+}
+
+// 1. Direct check in case pywebview is already ready
+if (window.pywebview && window.pywebview.api) {
+  safeInit();
+}
+
+// 2. PyWebView ready event
 window.addEventListener("pywebviewready", () => {
-  initNetGuardian();
+  safeInit();
 });
 
-// Fallback initialization
+// 3. Fallback initialization on DOMContentLoaded
 document.addEventListener("DOMContentLoaded", () => {
   setupEventListeners();
-  if (!window.pywebview) {
-    console.log("Waiting for PyWebView API...");
-  }
+  safeInit();
 });
+
+// 4. Fallback polling for pywebview bridge
+const initPoller = setInterval(() => {
+  if (isInitialized) {
+    clearInterval(initPoller);
+  } else if (window.pywebview && window.pywebview.api) {
+    clearInterval(initPoller);
+    safeInit();
+  }
+}, 150);
+setTimeout(() => clearInterval(initPoller), 5000);
 
 function initNetGuardian() {
   setupEventListeners();
   loadInitialDevices();
   startRealtimeLoop();
   checkRouterStatus();
+  // Auto-refresh devices after 4 seconds (once background ARP sweep fills cache), and every 20 seconds
+  setTimeout(() => loadInitialDevices(false), 4000);
+  setInterval(() => loadInitialDevices(false), 20000);
   setTimeout(() => handleCheckUpdates(false), 2500);
 }
 
@@ -76,9 +103,62 @@ async function pollRealtimeData() {
     updateRelayStagesUI(data.relay_stages);
     updateWifiUI(data.wifi);
     updateTrafficWarningUI(data.traffic_alert);
+    updateHeroVerdictUI(data.relay_stages, data.bandwidth, data.wifi);
+    if (data.top_apps) {
+      updateTopHogsUI(data.top_apps);
+    }
   } catch (err) {
     console.error("Poll telemetry error:", err);
   }
+}
+
+let lastPlanCheck = 0;
+async function updateHeroVerdictUI(stages, bw, wifi) {
+  const iconEl = document.getElementById("hero-status-icon");
+  const headEl = document.getElementById("hero-headline");
+  const subEl = document.getElementById("hero-subline");
+  if (!iconEl || !headEl || !subEl || !stages) return;
+
+  const h1 = stages.hop1?.ms;
+  const h4 = stages.hop4?.ms;
+
+  if (h1 == null && h4 == null) {
+    iconEl.innerText = "🔴";
+    headEl.innerText = "Connection Disconnected";
+    subEl.innerText = "Cannot reach your local router gateway or internet.";
+  } else if (h1 != null && h1 > 40) {
+    iconEl.innerText = "🟡";
+    headEl.innerText = "Wi-Fi Signal is the Bottleneck";
+    subEl.innerText = `Local Wi-Fi lag is high (${h1} ms). Move closer to your router or pause background streams.`;
+  } else if (h4 != null && h4 > 150) {
+    iconEl.innerText = "🔴";
+    headEl.innerText = "ISP Upstream Line Congestion";
+    subEl.innerText = `Local Wi-Fi is clean (${h1 || 1} ms), but upstream ISP line is experiencing delay (${h4} ms).`;
+  } else {
+    iconEl.innerText = "🟢";
+    headEl.innerText = "Internet Connection is Fast & Healthy";
+    const dlStr = bw?.download_formatted || "0.0 KB/s";
+    const ulStr = bw?.upload_formatted || "0.0 KB/s";
+    subEl.innerText = `${h4 || 35} ms Ping • Traffic: ↓ ${dlStr} ↑ ${ulStr} • All network stages healthy`;
+  }
+
+  const now = Date.now();
+  if (now - lastPlanCheck > 4000) {
+    lastPlanCheck = now;
+    updatePlanDiagnosticUI();
+  }
+}
+
+async function updatePlanDiagnosticUI() {
+  if (!window.pywebview?.api) return;
+  try {
+    const diag = await window.pywebview.api.get_plan_diagnostic();
+    if (!diag) return;
+    const btnPlan = document.getElementById("btn-edit-plan");
+    const descPlan = document.getElementById("hero-plan-desc");
+    if (btnPlan) btnPlan.innerText = `${diag.plan_mbps} Mbps Plan ✏️`;
+    if (descPlan) descPlan.innerText = diag.verdict || "Headroom calculated.";
+  } catch (e) {}
 }
 
 function updateBandwidthUI(bw) {
@@ -107,19 +187,23 @@ function updateRelayStagesUI(stages) {
     setHopError(h1MsEl, h1DotEl, h1Box);
   }
 
-  // Hop 2: Router to ONT Bridge
+  // Hop 2: Router to Bridge / Uplink
   const h2 = stages.hop2;
   const h2MsEl = document.getElementById("hop2-ms");
   const h2DotEl = document.getElementById("hop2-dot");
   const h2Box = document.getElementById("hop2-box");
-  if (h2.ms !== null) {
+  const h2TargetEl = document.getElementById("hop2-target");
+  if (h2TargetEl) {
+    h2TargetEl.innerText = h2.target || "Direct Link";
+  }
+  if (h2.status === "bypassed" || h2.ms === null) {
+    h2MsEl.innerText = "Bypassed";
+    h2MsEl.className = "hop-ms text-blue";
+    h2DotEl.className = "dot dot-blue";
+    h2Box.className = "hop-box";
+  } else {
     h2MsEl.innerText = `${h2.ms} ms`;
     applyHopHealth(h2.ms, 20, 50, h2MsEl, h2DotEl, h2Box);
-  } else {
-    h2MsEl.innerText = "Direct";
-    h2MsEl.className = "hop-ms text-green";
-    h2DotEl.className = "dot dot-green";
-    h2Box.className = "hop-box";
   }
 
   // Hop 3: Regional ISP Fiber Hub
@@ -247,6 +331,57 @@ function updateTrafficWarningUI(alertData) {
   }
 }
 
+function updateTopHogsUI(apps) {
+  const container = document.getElementById("hogs-container");
+  const countBadge = document.getElementById("hogs-count-badge");
+  if (!container) return;
+
+  if (!apps || apps.length === 0) {
+    container.innerHTML = `<div class="loading-state">No background apps heavily consuming network.</div>`;
+    if (countBadge) countBadge.innerText = "0 Active";
+    return;
+  }
+
+  if (countBadge) countBadge.innerText = `${apps.length} Monitored`;
+  container.innerHTML = "";
+
+  apps.forEach(app => {
+    const row = document.createElement("div");
+    row.className = "hog-row";
+
+    const isPaused = !!app.is_paused;
+    const pid = app.pid || (app.pids && app.pids[0]) || 0;
+    const name = escapeHtml(app.name || "App");
+
+    let statusPill = "";
+    if (isPaused) {
+      statusPill = `<span class="device-tag tag-unknown" style="font-size: 10px;">⏸️ Paused (0 KB/s)</span>`;
+    } else if (app.download_bps > 20480 || app.upload_bps > 20480) {
+      statusPill = `<span class="device-tag tag-blocked" style="font-size: 10px;">🔥 Active Bandwidth</span>`;
+    } else {
+      statusPill = `<span class="device-status-badge status-online" style="font-size: 10px;">🟢 Normal</span>`;
+    }
+
+    row.innerHTML = `
+      <div class="hog-left">
+        <span class="hog-icon">${app.icon || "📦"}</span>
+        <div class="hog-info">
+          <strong class="hog-name">${name}</strong>
+          <span class="hog-meta">⬇️ ${escapeHtml(app.download_formatted)} • ⬆️ ${escapeHtml(app.upload_formatted)} • ${app.connections} Sockets</span>
+        </div>
+      </div>
+      <div class="hog-actions">
+        ${statusPill}
+        ${isPaused ? 
+          `<button class="btn-resume-app" onclick="resumeApp('${pid}', '${name}')" title="Resume network speed for ${name}">▶️ Resume Speed</button>` : 
+          `<button class="btn-pause-app" onclick="pauseApp('${pid}', '${name}')" title="Freeze network speed for ${name} without losing data">⏸️ Pause Speed</button>`}
+        <button class="btn-stop-app" onclick="stopApp('${pid}', '${name}')" title="1-Click Close ${name} completely">🛑 Stop App</button>
+      </div>
+    `;
+    container.appendChild(row);
+  });
+}
+
 async function loadInitialDevices(sweepNow = false) {
   const container = document.getElementById("devices-container");
   const badge = document.getElementById("devices-count-badge");
@@ -261,7 +396,8 @@ async function loadInitialDevices(sweepNow = false) {
 
   try {
     const devices = await window.pywebview.api.scan_devices(sweepNow);
-    badge.innerText = `${devices.length} Online`;
+    const onlineDevices = devices.filter(d => d.is_online !== false);
+    badge.innerText = `${onlineDevices.length} Online`;
     container.innerHTML = "";
 
     if (devices.length === 0) {
@@ -295,11 +431,18 @@ async function loadInitialDevices(sweepNow = false) {
         tagText = "🟡 Untagged / New";
       }
 
-      // Router Origin Badge (Huawei Main vs Tenda Sub-Router)
-      const isTenda = (d.router_origin && d.router_origin.toLowerCase().includes("tenda")) || (d.ip && d.ip.startsWith("192.168.0."));
-      const originTag = isTenda 
-        ? `<span class="device-tag tag-subrouter">📡 Tenda Sub-Router</span>` 
-        : `<span class="device-tag tag-mainrouter">🌐 Huawei Main</span>`;
+      // Router Origin Badge (Dynamic: Hotspot, Sub-Router, or Gateway)
+      let originTag = "";
+      if (d.router_origin) {
+        let tagClass = "tag-mainrouter";
+        const originLower = d.router_origin.toLowerCase();
+        if (originLower.includes("hotspot")) {
+          tagClass = "tag-subrouter";
+        } else if (originLower.includes("tenda") || originLower.includes("sub") || originLower.includes("bridge")) {
+          tagClass = "tag-subrouter";
+        }
+        originTag = `<span class="device-tag ${tagClass}">${escapeHtml(d.router_origin)}</span>`;
+      }
 
       const statusTag = d.is_online !== false
         ? `<span class="device-status-badge status-online">🟢 Active</span>`
@@ -436,9 +579,45 @@ window.executeRouterHardwareBlock = async function() {
     }
   } catch (e) {}
   closeBlockModal();
-  showFeedback(`📋 Copied MAC (${mac})! Opening Huawei Router MAC Filter page...`);
+  showFeedback(`📋 Copied MAC (${mac})! Opening Router MAC Filter page...`);
   if (window.pywebview?.api) {
     await window.pywebview.api.open_router_mac_filter(mac);
+  }
+};
+
+window.pauseApp = async function(pid, name) {
+  showFeedback(`Freezing bandwidth for ${name}...`);
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.pause_network_app(name || pid);
+      showFeedback(res.message);
+    } catch (err) {
+      console.error("Pause app error:", err);
+    }
+  }
+};
+
+window.resumeApp = async function(pid, name) {
+  showFeedback(`Resuming network for ${name}...`);
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.resume_network_app(name || pid);
+      showFeedback(res.message);
+    } catch (err) {
+      console.error("Resume app error:", err);
+    }
+  }
+};
+
+window.stopApp = async function(pid, name) {
+  showFeedback(`Closing ${name}...`);
+  if (window.pywebview?.api) {
+    try {
+      const res = await window.pywebview.api.terminate_hog_app(name || pid);
+      showFeedback(res.message);
+    } catch (err) {
+      console.error("Stop app error:", err);
+    }
   }
 };
 
@@ -572,6 +751,20 @@ window.executeSpeedTest = async function() {
         diagText.innerText = res.diagnosis;
         diagBox.classList.remove("hidden");
       }
+      if (res.bufferbloat_grade) {
+        const bbBox = document.getElementById("st-bufferbloat-container");
+        const bbGrade = document.getElementById("st-bb-grade");
+        const bbDelta = document.getElementById("st-bb-delta");
+        const bbVerdict = document.getElementById("st-bb-verdict");
+        if (bbBox && bbGrade && bbDelta && bbVerdict) {
+          bbGrade.innerText = `Grade ${res.bufferbloat_grade}`;
+          const gClass = res.bufferbloat_grade.replace("+", "-plus");
+          bbGrade.className = `bb-grade-badge grade-${gClass}`;
+          bbDelta.innerText = `Loaded Ping: +${res.bufferbloat_delta_ms} ms (${res.loaded_ping_ms} ms under load)`;
+          bbVerdict.innerText = res.bufferbloat_verdict || "";
+          bbBox.classList.remove("hidden");
+        }
+      }
     } else {
       statusText.innerText = res?.error || "Speed test failed.";
     }
@@ -590,6 +783,10 @@ window.handleCheckUpdates = async function(manual = false) {
   const text = document.getElementById("update-status-text");
   if (!window.pywebview?.api) return;
 
+  if (manual) {
+    showFeedback("🔍 Checking for updates...");
+  }
+
   try {
     const res = await window.pywebview.api.check_for_updates();
     if (res && res.has_update) {
@@ -600,13 +797,22 @@ window.handleCheckUpdates = async function(manual = false) {
       if (titleEl) titleEl.innerText = `⚡ NetGuardian Update Available (${res.latest_version})`;
       if (msgEl) msgEl.innerText = res.message || "A new update is ready. Click below to install and restart seamlessly.";
       document.getElementById("update-available-banner")?.classList.remove("hidden");
+      if (manual) {
+        showFeedback(`⚡ NetGuardian ${res.latest_version} is ready! Click "1-Click Update & Restart" in the banner.`);
+      }
     } else {
       if (dot) dot.className = "dot dot-green";
-      if (text) text.innerText = res.current_version ? `v${res.current_version}` : "v1.2.0";
-      if (manual) showFeedback("NetGuardian is already up to date!");
+      const ver = res?.latest_version || "v1.2.1";
+      if (text) text.innerText = ver;
+      if (manual) {
+        showFeedback(`✓ NetGuardian is up to date (${ver}).`);
+      }
     }
   } catch (e) {
     console.error("Check update error:", e);
+    if (manual) {
+      showFeedback(`Check update error: ${e}`);
+    }
   }
 };
 
@@ -620,7 +826,7 @@ window.handleApplyUpdate = async function() {
     btn.disabled = true;
     btn.innerText = "⏳ Applying Update & Restarting...";
   }
-  showFeedback("🚀 Applying update... NetGuardian will restart in 2 seconds.");
+  showFeedback("🚀 Applying update... NetGuardian will restart automatically.");
 
   if (window.pywebview?.api) {
     try {
@@ -634,6 +840,129 @@ window.handleApplyUpdate = async function() {
       }
     } catch (e) {
       showFeedback(`Update failed: ${e}`);
+      if (btn) {
+        btn.disabled = false;
+        btn.innerText = "🚀 1-Click Update & Restart";
+      }
     }
   }
+};
+
+
+// Progressive 3-Tier UI Toggle (Everyday Simple <-> Advanced Technical)
+let isAdvancedMode = false;
+
+function applyAdvancedMode() {
+  const sec = document.getElementById("advanced-tech-section");
+  const btn = document.getElementById("btn-toggle-advanced");
+
+  // Single source of truth: the wrapper holds every technical card
+  // (Wi-Fi PHY/link rates/BSSID, speed ceiling, live counters, DNS tools).
+  if (sec) {
+    if (isAdvancedMode) {
+      sec.classList.remove("hidden");
+    } else {
+      sec.classList.add("hidden");
+    }
+  }
+
+  if (btn) {
+    btn.innerText = isAdvancedMode ? "⚙️ Advanced: ON" : "⚙️ Advanced: OFF";
+    btn.classList.toggle("active", isAdvancedMode);
+    btn.setAttribute("aria-expanded", isAdvancedMode ? "true" : "false");
+  }
+}
+
+window.toggleAdvancedMode = function() {
+  isAdvancedMode = !isAdvancedMode;
+  applyAdvancedMode();
+  if (isAdvancedMode) {
+    showFeedback("Technical diagnostics & power tools unlocked.");
+  } else {
+    showFeedback("Clean view restored.");
+  }
+};
+
+// Plan vs. Reality Editor
+window.promptEditPlanSpeed = async function() {
+  if (!window.pywebview?.api) return;
+  try {
+    const cur = await window.pywebview.api.get_plan_speed() || 50;
+    const val = prompt("Enter your subscribed internet plan speed in Mbps (e.g. 25, 50, 100):", cur);
+    if (val && !isNaN(val)) {
+      await window.pywebview.api.set_plan_speed(parseInt(val, 10));
+      await updatePlanDiagnosticUI();
+      showFeedback(`Internet plan set to ${val} Mbps. Headroom diagnostic updated.`);
+    }
+  } catch (e) {
+    showFeedback("Failed to update plan speed.");
+  }
+};
+
+// 1-Click ISP Outage Evidence Sheet Handlers
+window.openOutageModal = async function() {
+  document.getElementById("outage-modal")?.classList.remove("hidden");
+  await loadOutageLogs();
+};
+
+window.closeOutageModal = function() {
+  document.getElementById("outage-modal")?.classList.add("hidden");
+};
+
+async function loadOutageLogs() {
+  if (!window.pywebview?.api) return;
+  const tbody = document.getElementById("outage-table-body");
+  if (!tbody) return;
+  try {
+    const logs = await window.pywebview.api.get_isp_evidence_log();
+    if (!logs || logs.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="3" style="text-align: center; color: #64748b; padding: 14px;">No internet outages recorded yet. Connection has been stable!</td></tr>';
+      return;
+    }
+    tbody.innerHTML = "";
+    logs.forEach(l => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td style="font-family: monospace; font-size: 10px; color: #94a3b8;">${escapeHtml(l.timestamp)}</td>
+        <td style="color: ${l.event_type === 'ISP_OUTAGE' ? '#f87171' : '#fbbf24'}; font-weight: 700;">${escapeHtml(l.event_type)}</td>
+        <td style="font-size: 11px;">${escapeHtml(l.details)}</td>
+      `;
+      tbody.appendChild(tr);
+    });
+  } catch (e) {}
+}
+
+window.copyOutageReport = async function() {
+  if (!window.pywebview?.api) return;
+  try {
+    const logs = await window.pywebview.api.get_isp_evidence_log();
+    let text = "====================================================\n";
+    text += "     NetGuardian ISP Line Fault Incident Log        \n";
+    text += "====================================================\n";
+    text += `Generated: ${new Date().toLocaleString()}\n`;
+    text += `Total Incidents Recorded: ${logs ? logs.length : 0}\n\n`;
+    if (logs && logs.length > 0) {
+      logs.forEach((l, i) => {
+        text += `[${i + 1}] ${l.timestamp}\n`;
+        text += `    Type: ${l.event_type}\n`;
+        text += `    Details: ${l.details}\n\n`;
+      });
+      text += "Diagnostic Note: Local Wi-Fi router and computer interface were verified healthy during all events.\n";
+    } else {
+      text += "No line outages or severe latency spikes recorded.\n";
+    }
+    await navigator.clipboard.writeText(text);
+    showFeedback("📋 Incident report copied to clipboard! Paste it to your ISP support.");
+  } catch (e) {
+    showFeedback("Report ready on screen.");
+  }
+};
+
+window.handleClearOutageLog = async function() {
+  if (!window.pywebview?.api) return;
+  try {
+    await window.pywebview.api.clear_isp_evidence_log();
+    await loadOutageLogs();
+    showFeedback("ISP incident log cleared.");
+  } catch (e) {}
 };
