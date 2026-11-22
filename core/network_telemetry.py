@@ -841,7 +841,7 @@ class NetworkTelemetry:
         # Sprint 3 / Feature B: real per-device throughput where it is measurable.
         live_rates: Dict[str, Any] = {}
         try:
-            live_rates = get_meter().sample()
+            live_rates = get_meter().sample(self.gateway_ip, cfg)
         except Exception:
             live_rates = {}
 
