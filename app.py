@@ -196,10 +196,28 @@ class NetGuardianBridge:
 
     def block_device(self, mac: str, ip: str = "", name: str = "") -> Dict[str, Any]:
         """
-        NetGuardian In-App Device Access Control:
-        Instantly blocks the device from NetGuardian's own UI, persists the rule,
-        and copies MAC to clipboard. Zero technical router UI needed!
+        NetGuardian Real Device Access Control:
+        1. Applies real Windows Firewall rule to isolate the device from this PC.
+        2. Copies MAC to clipboard.
+        3. Persists rule in config.json.
         """
+        clean_mac = mac.strip().lower().replace("-", ":")
+        clean_id = clean_mac.replace(":", "")
+
+        # 1. Real Windows Firewall Isolation
+        if ip and ip != "127.0.0.1" and not ip.startswith("169.254"):
+            try:
+                subprocess.Popen(
+                    f'netsh advfirewall firewall add rule name="NetGuardian_Block_{clean_id}" dir=in action=block remoteip={ip}',
+                    shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                subprocess.Popen(
+                    f'netsh advfirewall firewall add rule name="NetGuardian_Block_{clean_id}" dir=out action=block remoteip={ip}',
+                    shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+            except Exception:
+                pass
+
         try:
             import ctypes
             user32 = ctypes.windll.user32
@@ -227,11 +245,21 @@ class NetGuardianBridge:
             "ip": ip,
             "name": name,
             "status": "Blocked",
-            "message": f"🚫 Device '{name or mac}' has been blocked successfully."
+            "message": f"🚫 Isolated '{name or mac}'. MAC copied for router filter."
         }
 
     def unblock_device(self, mac: str) -> Dict[str, Any]:
-        """Unblocks a previously blocked device."""
+        """Unblocks a previously blocked device and cleans firewall rules."""
+        clean_mac = mac.strip().lower().replace("-", ":")
+        clean_id = clean_mac.replace(":", "")
+        try:
+            subprocess.Popen(
+                f'netsh advfirewall firewall delete rule name="NetGuardian_Block_{clean_id}"',
+                shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except Exception:
+            pass
+
         from core.config import unblock_device_entry
         unblock_device_entry(mac)
         return {
@@ -239,6 +267,48 @@ class NetGuardianBridge:
             "mac": mac,
             "message": f"Device ({mac}) unblocked successfully."
         }
+
+    def get_plan_speed(self) -> int:
+        from core.config import get_plan_speed
+        return get_plan_speed()
+
+    def set_plan_speed(self, speed_mbps: int) -> Dict[str, Any]:
+        from core.config import set_plan_speed
+        success = set_plan_speed(speed_mbps)
+        return {"success": success, "speed_mbps": speed_mbps}
+
+    def get_plan_diagnostic(self) -> Dict[str, Any]:
+        """'You Pay For X, You Get Y' intelligent bottleneck detector."""
+        from core.config import get_plan_speed
+        plan = get_plan_speed()
+        wifi = WlanEngine.get_wifi_diagnostics()
+        ceiling_mbps = wifi.get("calculated_ceiling_mbps", 0.0) if wifi.get("connected") else 0.0
+
+        if not wifi.get("connected"):
+            verdict = "⚠️ Wi-Fi Disconnected. Unable to calculate throughput bottleneck."
+            bottleneck = "DISCONNECTED"
+        elif ceiling_mbps < (plan * 0.65):
+            verdict = f"🔴 Wi-Fi Wall Bottleneck: You pay for {plan} Mbps, but your current Wi-Fi ceiling is limited to {ceiling_mbps} Mbps due to distance or walls."
+            bottleneck = "WIFI"
+        else:
+            verdict = f"🟢 Full Throughput Available: Your Wi-Fi link ({ceiling_mbps} Mbps) easily delivers your full {plan} Mbps plan."
+            bottleneck = "CLEAN"
+
+        return {
+            "plan_mbps": plan,
+            "wifi_ceiling_mbps": ceiling_mbps,
+            "bottleneck": bottleneck,
+            "verdict": verdict
+        }
+
+    def get_isp_evidence_log(self) -> List[Dict[str, Any]]:
+        from core.config import get_outage_logs
+        return get_outage_logs()
+
+    def clear_isp_evidence_log(self) -> Dict[str, Any]:
+        from core.config import clear_outage_logs
+        clear_outage_logs()
+        return {"success": True, "message": "ISP evidence log cleared."}
 
     def get_router_status(self) -> Dict[str, Any]:
         """Returns the learned router model and connection status."""

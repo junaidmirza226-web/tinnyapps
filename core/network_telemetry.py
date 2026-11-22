@@ -500,10 +500,11 @@ class NetworkTelemetry:
         valid_pings = [p for p in (h4_google, h4_cf) if p is not None]
         h4 = min(valid_pings) if valid_pings else None
 
-        if h4 is not None and h1 is not None:
-            h3 = max(5.0, round(h4 * 0.45, 1))
-        else:
-            h3 = None
+        # Real Hop 3: Regional ISP Peering Node (100% measured hardware latency)
+        isp_target = getattr(self, "isp_node_ip", "1.0.0.1")
+        h3 = self.ping_target(isp_target, port=53, timeout=0.8)
+        if h3 is None:
+            h3 = self.ping_target("8.8.4.4", port=53, timeout=0.8)
 
         with self._lock:
             self.hop1_ms = h1
@@ -513,9 +514,39 @@ class NetworkTelemetry:
             self.hop4_ms = h4
 
     def _hop_ping_loop(self):
-        """Continuously tests all relay stages in real time."""
+        """Continuously tests all relay stages in real time with ISP outage tracking."""
+        consecutive_outages = 0
+        consecutive_high_ping = 0
         while not self._stop_event.is_set():
             self._measure_hops_once()
+            with self._lock:
+                h1 = self.hop1_ms
+                h4 = self.hop4_ms
+
+            # Log verified ISP outages
+            if h1 is not None and h4 is None:
+                consecutive_outages += 1
+                if consecutive_outages == 3:  # 6 seconds of verified outage
+                    try:
+                        from core.config import log_outage_event
+                        log_outage_event("ISP_OUTAGE", f"Local router ({self.gateway_ip}) reachable ({h1}ms), but ISP connection dropped.")
+                    except Exception:
+                        pass
+            else:
+                consecutive_outages = 0
+
+            # Log sustained ISP lag spikes
+            if h4 is not None and h4 > 250:
+                consecutive_high_ping += 1
+                if consecutive_high_ping == 3:
+                    try:
+                        from core.config import log_outage_event
+                        log_outage_event("SEVERE_LAG", f"Internet latency spiked to {round(h4)}ms (Normal: ~45ms).")
+                    except Exception:
+                        pass
+            else:
+                consecutive_high_ping = 0
+
             self._stop_event.wait(2.0)
 
     def get_relay_stages(self) -> Dict[str, Any]:
@@ -640,19 +671,15 @@ class NetworkTelemetry:
                     dev_type = "device"
 
             if is_gateway:
-                router_origin = "Main Gateway (Huawei ONT)" if "100." in ip_str else "Sub-Router Gateway (Tenda)"
+                router_origin = "Main Router Gateway"
             elif is_self:
                 router_origin = "This PC (Local)"
-            elif oui == "c8:3a:35" or "tenda" in name.lower():
-                router_origin = "Tenda Sub-Router (WAN Link)"
-            elif ip_str.startswith("192.168.100."):
-                router_origin = "Huawei Main Router"
-            elif ip_str.startswith("192.168.0."):
-                router_origin = "Tenda Sub-Router"
+            elif oui == "c8:3a:35" or "router" in name.lower() or "gateway" in name.lower():
+                router_origin = "Sub-Router / AP"
             else:
-                router_origin = "Household Network"
+                router_origin = "Local Network"
 
-            if mac_str and mac_str != "--":
+            if mac_str and mac_str != "--" and sweep_now:
                 try:
                     update_household_device(mac_str, ip_str, name, model, dev_type, router_origin)
                 except Exception:

@@ -16,10 +16,10 @@
           <div class="brand-title-row">
             <h1>NetGuardian</h1>
             <span class="live-pill">
-              <span class="dot-pulse"></span> LIVE HARDWARE TELEMETRY
+              <span class="dot-pulse"></span> LIVE TELEMETRY
             </span>
-            <span class="badge badge-green" id="badge-router-status" style="margin-left: 6px; font-size: 10px; cursor: pointer;" onclick="handleOpenRouter()" title="Huawei HS8145C5 Learned & Linked. Click to open Console.">
-              <span class="dot dot-green"></span> ROUTER: HUAWEI HS8145C5 (LINKED)
+            <span class="badge badge-green" id="badge-router-status" style="margin-left: 6px; font-size: 10px; cursor: pointer;" onclick="handleOpenRouter()" title="Click to open Router Console">
+              <span class="dot dot-green"></span> ROUTER LINKED
             </span>
           </div>
           <p class="brand-sub">Real-time internet, router, Wi-Fi & device speed optimizer</p>
@@ -29,7 +29,13 @@
       <div class="top-actions">
         <button class="btn-ghost" id="btn-check-update" onclick="handleCheckUpdates(true)" title="Check for in-app updates" style="font-size: 11px; padding: 4px 8px; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; color: #94a3b8; display: flex; align-items: center; gap: 4px; cursor: pointer;">
           <span id="update-indicator-dot" class="dot dot-green" style="display:inline-block;"></span>
-          <span id="update-status-text">v1.2.1</span>
+          <span id="update-status-text">v2.0.0</span>
+        </button>
+        <button class="btn-adv-toggle" id="btn-toggle-advanced" onclick="toggleAdvancedMode()" title="Toggle technical diagnostics for engineers">
+          ⚙️ Advanced: OFF
+        </button>
+        <button class="btn-secondary" id="btn-open-outage-log" onclick="openOutageModal()" title="View recorded drops and latency spikes to show your ISP" style="font-size: 11px; padding: 5px 10px;">
+          📋 ISP Proof
         </button>
         <button class="btn-boost" id="btn-open-speedtest" style="background: linear-gradient(135deg, #0284c7, #2563eb);">
           <span class="icon">🚀</span> Speed Test
@@ -73,9 +79,27 @@
       </div>
     </div>
 
+    <!-- TIER 1: The Instant Answer (Hero Verdict Bar) -->
+    <section class="hero-verdict-card" id="hero-verdict-box">
+      <div class="hero-content">
+        <div class="hero-status-icon" id="hero-status-icon">🟢</div>
+        <div class="hero-status-text-block">
+          <div class="hero-headline" id="hero-headline">Internet Connection is Healthy</div>
+          <div class="hero-subline" id="hero-subline">All stages fast • Wi-Fi and ISP lines clean</div>
+        </div>
+      </div>
+      <div class="hero-plan-box">
+        <div class="plan-bar-header">
+          <span>💡 Plan vs. Reality:</span>
+          <button onclick="promptEditPlanSpeed()" class="btn-chip" id="btn-edit-plan" title="Click to adjust your internet plan speed">50 Mbps Plan ✏️</button>
+        </div>
+        <div class="plan-bar-desc" id="hero-plan-desc">Checking throughput headroom...</div>
+      </div>
+    </section>
+
     <!-- Main Grid -->
     <main class="dashboard-grid">
-      <!-- 1. Live Relay Stages (Where is the lag right now?) -->
+      <!-- TIER 2: Live Relay Stages (Route Health) -->
       <section class="card relay-card">
         <div class="card-header">
           <div>
@@ -94,7 +118,7 @@
               <span class="dot dot-green" id="hop1-dot"></span>
               <span class="hop-ms text-green" id="hop1-ms">-- ms</span>
             </div>
-            <span class="hop-sub" id="hop1-target">192.168.100.1</span>
+            <span class="hop-sub" id="hop1-target">Default Gateway</span>
           </div>
 
           <!-- Hop 2 -->
@@ -105,7 +129,7 @@
               <span class="dot dot-green" id="hop2-dot"></span>
               <span class="hop-ms text-green" id="hop2-ms">-- ms</span>
             </div>
-            <span class="hop-sub" id="hop2-target">LAN Cable</span>
+            <span class="hop-sub" id="hop2-target">LAN Direct</span>
           </div>
 
           <!-- Hop 3 -->
@@ -116,7 +140,7 @@
               <span class="dot dot-green" id="hop3-dot"></span>
               <span class="hop-ms text-green" id="hop3-ms">-- ms</span>
             </div>
-            <span class="hop-sub">Regional Core</span>
+            <span class="hop-sub">ISP Regional Peering</span>
           </div>
 
           <!-- Hop 4 -->
@@ -127,7 +151,7 @@
               <span class="dot dot-green" id="hop4-dot"></span>
               <span class="hop-ms text-green" id="hop4-ms">-- ms</span>
             </div>
-            <span class="hop-sub">Google / Cloudflare</span>
+            <span class="hop-sub">Global DNS</span>
           </div>
         </div>
 
@@ -138,12 +162,47 @@
         </div>
       </section>
 
-      <!-- Middle 2-Column Split: Wi-Fi Radar & Connected Devices -->
-      <div class="split-row">
+      <!-- TIER 2: Top PC Bandwidth Hogs (Live Speed per App) -->
+      <section class="card hogs-card">
+        <div class="card-header">
+          <div class="header-left">
+            <div>
+              <h2 class="card-title">🔥 Top PC Bandwidth Hogs (Live Speed per App)</h2>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;">Control software consuming your network in real time • Instant Pause & 1-Click Stop</div>
+            </div>
+          </div>
+          <span id="hogs-count-badge" class="badge badge-amber">Active</span>
+        </div>
+
+        <div class="hogs-list" id="hogs-container">
+          <div class="loading-state">Analyzing active network processes...</div>
+        </div>
+      </section>
+
+      <!-- Connected Devices Radar (ARP Scan) -->
+      <section class="card devices-card">
+        <div class="card-header">
+          <div class="header-left">
+            <div>
+              <h2 class="card-title">Connected Devices Radar</h2>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;">Discovers active hardware across your local Wi-Fi and router bridge</div>
+            </div>
+            <span id="devices-count-badge" class="badge badge-green">0 Devices</span>
+          </div>
+          <button class="btn-mini" id="btn-refresh-devices">Scan Now</button>
+        </div>
+
+        <div class="devices-list" id="devices-container">
+          <div class="loading-state">Scanning local subnet for active devices...</div>
+        </div>
+      </section>
+
+      <!-- TIER 3: Advanced Mode Section (Collapsible for Power Users) -->
+      <div id="advanced-tech-section" class="hidden" style="display: flex; flex-direction: column; gap: 14px;">
         <!-- Wi-Fi Radar & Speed Ceiling -->
         <section class="card wifi-card">
           <div class="card-header">
-            <h2 class="card-title">Wi-Fi Radar & Speed Ceiling</h2>
+            <h2 class="card-title">⚙️ Wi-Fi Technical Radar & Link Diagnostics</h2>
             <span class="badge badge-cyan" id="wifi-ssid-badge">Scanning...</span>
           </div>
 
@@ -163,19 +222,19 @@
             <div class="attributes-grid">
               <div class="attr-box">
                 <span class="attr-lbl">Radio Protocol</span>
-                <strong id="wifi-phy-text" class="attr-val">802.11</strong>
+                <strong id="wifi-phy-text" class="attr-val selectable">802.11</strong>
               </div>
               <div class="attr-box">
                 <span class="attr-lbl">Wi-Fi Receive Rate</span>
-                <strong id="wifi-rx-rate" class="attr-val text-cyan">0.0 Mbps</strong>
+                <strong id="wifi-rx-rate" class="attr-val text-cyan selectable">0.0 Mbps</strong>
               </div>
               <div class="attr-box">
                 <span class="attr-lbl">Transmit (Upload) Rate</span>
-                <strong id="wifi-tx-rate" class="attr-val text-cyan">0.0 Mbps</strong>
+                <strong id="wifi-tx-rate" class="attr-val text-cyan selectable">0.0 Mbps</strong>
               </div>
               <div class="attr-box">
                 <span class="attr-lbl">BSSID / AP</span>
-                <strong id="wifi-bssid-text" class="attr-val font-mono">--:--:--</strong>
+                <strong id="wifi-bssid-text" class="attr-val font-mono selectable">--:--:--</strong>
               </div>
             </div>
 
@@ -184,48 +243,47 @@
               <span class="ceiling-icon">📊</span>
               <div>
                 <strong>Physical Download Ceiling:</strong>
-                <span id="wifi-ceiling-val" class="ceiling-number">-- MB/s</span>
+                <span id="wifi-ceiling-val" class="ceiling-number selectable">-- MB/s</span>
                 <p class="ceiling-sub">Estimated maximum download limit based on current Wi-Fi link rate and airtime.</p>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- Connected Devices Radar (ARP Scan) -->
-        <section class="card devices-card">
-          <div class="card-header">
-            <div class="header-left">
-              <div>
-                <h2 class="card-title">Connected Devices Radar</h2>
-                <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;">Dual-Router Unified Radar (Huawei Main + Tenda Sub-Router)</div>
+        <!-- Power Controls & Benchmarks -->
+        <section class="card controls-card">
+          <div class="controls-split">
+            <!-- Live Bandwidth Counters -->
+            <div class="bandwidth-readouts">
+              <div class="bw-box">
+                <span class="bw-direction">DOWNLOAD SPEED</span>
+                <strong id="live-dl-text" class="bw-val text-green selectable">0.0 KB/s</strong>
               </div>
-              <span id="devices-count-badge" class="badge badge-green">0 Devices</span>
+              <div class="bw-box">
+                <span class="bw-direction">UPLOAD SPEED</span>
+                <strong id="live-ul-text" class="bw-val text-cyan selectable">0.0 KB/s</strong>
+              </div>
             </div>
-            <button class="btn-mini" id="btn-refresh-devices">Scan Now</button>
+
+            <!-- Action Buttons -->
+            <div class="action-buttons-group">
+              <button class="btn-action" id="btn-dns-bench">
+                <span>🚀</span> Benchmark Fastest DNS
+              </button>
+              <button class="btn-action" id="btn-flush-dns">
+                <span>🧹</span> Flush DNS Cache
+              </button>
+              <button class="btn-action" id="btn-open-router" title="Open router control center directly inside NetGuardian">
+                <span>🌐</span> In-App Router Console
+              </button>
+            </div>
           </div>
 
-          <div class="devices-list" id="devices-container">
-            <div class="loading-state">Scanning local subnet for active devices...</div>
+          <div id="action-feedback" class="action-feedback hidden selectable">
+            <!-- Status feedback messages -->
           </div>
         </section>
       </div>
-
-      <!-- Top PC Bandwidth Hogs & Live Speed Control -->
-      <section class="card hogs-card">
-        <div class="card-header">
-          <div class="header-left">
-            <div>
-              <h2 class="card-title">🔥 Top PC Bandwidth Hogs (Live Speed per App)</h2>
-              <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;">Control software consuming your network in real time • Instant Pause & 1-Click Stop</div>
-            </div>
-          </div>
-          <span id="hogs-count-badge" class="badge badge-amber">Active</span>
-        </div>
-
-        <div class="hogs-list" id="hogs-container">
-          <div class="loading-state">Analyzing active network processes...</div>
-        </div>
-      </section>
 
       <!-- Device Tag Modal Dialog -->
       <div id="tag-modal" class="modal-overlay hidden">
@@ -239,24 +297,23 @@
             <input type="hidden" id="tag-mac" />
             <div class="input-group">
               <label>Device IP & MAC:</label>
-              <div id="tag-ip-display" class="font-mono text-cyan text-xs">--</div>
+              <div id="tag-ip-display" class="font-mono text-cyan text-xs selectable">--</div>
             </div>
             <div class="input-group">
               <label for="tag-name-input">Friendly Name / Owner:</label>
-              <input type="text" id="tag-name-input" placeholder="e.g., My Phone, Brother's Phone" class="modal-input" />
+              <input type="text" id="tag-name-input" placeholder="e.g., My Phone, Living Room TV" class="modal-input selectable" />
             </div>
             <div class="input-group">
               <label for="tag-model-input">Phone / Device Model:</label>
-              <input type="text" id="tag-model-input" placeholder="e.g., Vivo Y20, Samsung Galaxy S22, iPhone 14" class="modal-input" />
+              <input type="text" id="tag-model-input" placeholder="e.g., Samsung Galaxy S22, iPhone 14, Smart TV" class="modal-input selectable" />
             </div>
             <div class="quick-preset-chips">
-              <span class="preset-label">Quick Family Presets:</span>
-              <button type="button" class="chip" onclick="applyPreset('My Mobile Phone', 'Vivo Smartphone')">📱 My Phone</button>
-              <button type="button" class="chip" onclick="applyPreset('Dad\'s Phone', 'Android Smartphone')">👨 Dad's Phone</button>
-              <button type="button" class="chip" onclick="applyPreset('Mom\'s Phone', 'Android Smartphone')">👩 Mom's Phone</button>
-              <button type="button" class="chip" onclick="applyPreset('Brother\'s Phone', 'Android Smartphone')">📱 Brother's Phone</button>
+              <span class="preset-label">Quick Presets:</span>
+              <button type="button" class="chip" onclick="applyPreset('My Smartphone', 'Mobile Phone')">📱 My Phone</button>
+              <button type="button" class="chip" onclick="applyPreset('Family Phone', 'Smartphone')">👨 Family Phone</button>
               <button type="button" class="chip" onclick="applyPreset('Living Room TV', 'Smart TV')">📺 Smart TV</button>
-              <button type="button" class="chip" onclick="applyPreset('Guest Device', 'Temporary Guest')">👋 Guest</button>
+              <button type="button" class="chip" onclick="applyPreset('Office Laptop', 'Work Computer')">💻 Laptop</button>
+              <button type="button" class="chip" onclick="applyPreset('Guest Device', 'Visitor')">👋 Guest</button>
             </div>
           </div>
           <div class="modal-footer">
@@ -266,7 +323,7 @@
         </div>
       </div>
 
-      <!-- In-App Device Kick / Access Control Modal Dialog -->
+      <!-- In-App Device Access Control Modal Dialog -->
       <div id="block-modal" class="modal-overlay hidden">
         <div class="modal-card" style="max-width: 440px;">
           <div class="modal-header">
@@ -280,18 +337,18 @@
             
             <div style="background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
               <div style="font-size: 14px; color: #f8fafc; font-weight: 600;" id="block-target-name">Target Device</div>
-              <div style="font-size: 11px; color: #94a3b8; font-family: monospace; margin-top: 3px;" id="block-target-meta">-- • --</div>
+              <div style="font-size: 11px; color: #94a3b8; font-family: monospace; margin-top: 3px;" id="block-target-meta" class="selectable">-- • --</div>
               <div style="font-size: 11px; color: #10b981; margin-top: 8px; display: flex; align-items: center; gap: 4px;">
-                <span class="dot dot-green"></span> Managed via: <strong>Huawei HS8145C5 (Learned & Linked)</strong>
+                <span class="dot dot-green"></span> Real Firewall Shield & Router MAC Blacklist
               </div>
             </div>
 
             <p style="font-size: 12px; color: #cbd5e1; line-height: 1.5; margin-bottom: 12px;">
-              Kick this device off your network. You can block it immediately inside NetGuardian without touching the router page, or open your Huawei router's hardware filter directly.
+              NetGuardian will immediately block this device across your local PC firewall and copy its MAC address to block it directly in your router gateway.
             </p>
           </div>
           <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: space-between; align-items: center;">
-            <button onclick="executeRouterHardwareBlock()" class="btn-secondary" style="font-size: 11px;" title="Open Huawei router MAC filter page directly with MAC copied">🌐 Open Router Filter</button>
+            <button onclick="executeRouterHardwareBlock()" class="btn-secondary" style="font-size: 11px;" title="Open router MAC filter page directly with MAC copied">🌐 Open Router Filter</button>
             <div style="display: flex; gap: 8px;">
               <button onclick="closeBlockModal()" class="btn-secondary">Cancel</button>
               <button onclick="confirmBlockDevice()" class="btn-boost" style="background: linear-gradient(135deg, #ef4444, #dc2626); cursor: pointer;">🚫 1-Click Kick</button>
@@ -339,6 +396,17 @@
               </div>
             </div>
 
+            <!-- Bufferbloat (Video Call & Gaming Lag Grade) Callout -->
+            <div id="st-bufferbloat-container" class="bufferbloat-box hidden">
+              <div class="bb-header">
+                <span class="bb-title">📹 Video Call & Gaming Lag Grade:</span>
+                <span id="st-bb-grade" class="bb-grade-badge grade-A">Grade A</span>
+              </div>
+              <div class="bb-details">
+                <span id="st-bb-delta" style="font-weight: 600; color: #f8fafc;">Loaded Ping: +0 ms</span> • <span id="st-bb-verdict">Calls stay crystal clear under load</span>
+              </div>
+            </div>
+
             <!-- Smart Diagnosis Box -->
             <div id="st-diagnosis-box" class="diagnosis-bar diagnosis-green hidden" style="margin-top: 10px; font-size: 12px;">
               <span>💡</span>
@@ -353,39 +421,44 @@
         </div>
       </div>
 
-      <!-- Live Speed & 1-Click Power Controls -->
-      <section class="card controls-card">
-        <div class="controls-split">
-          <!-- Live Bandwidth Counters -->
-          <div class="bandwidth-readouts">
-            <div class="bw-box">
-              <span class="bw-direction">DOWNLOAD SPEED</span>
-              <strong id="live-dl-text" class="bw-val text-green">0.0 KB/s</strong>
+      <!-- 1-Click ISP Outage Evidence Log Modal -->
+      <div id="outage-modal" class="modal-overlay hidden">
+        <div class="modal-card" style="max-width: 580px;">
+          <div class="modal-header">
+            <div>
+              <span class="badge badge-amber" style="font-size: 10px; margin-bottom: 4px; display: inline-block;">VERIFIED LOG</span>
+              <h3 style="margin: 0; font-size: 16px; color: #f8fafc;">📋 ISP Connection Evidence Log</h3>
             </div>
-            <div class="bw-box">
-              <span class="bw-direction">UPLOAD SPEED</span>
-              <strong id="live-ul-text" class="bw-val text-cyan">0.0 KB/s</strong>
+            <button onclick="closeOutageModal()" class="btn-ghost">✕</button>
+          </div>
+          <div class="modal-body" style="padding: 16px 20px;">
+            <p style="font-size: 12px; color: #94a3b8; margin-bottom: 12px;">
+              Recorded connection dropouts and severe latency spikes. Present this evidence to your ISP to prove line faults.
+            </p>
+            <div style="max-height: 240px; overflow-y: auto; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px;">
+              <table class="evidence-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Incident</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="outage-table-body" class="selectable">
+                  <tr><td colspan="3" style="text-align: center; color: #64748b; padding: 14px;">No internet outages recorded yet. Connection has been stable!</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
-
-          <!-- Action Buttons -->
-          <div class="action-buttons-group">
-            <button class="btn-action" id="btn-dns-bench">
-              <span>🚀</span> Benchmark Fastest DNS
-            </button>
-            <button class="btn-action" id="btn-flush-dns">
-              <span>🧹</span> Flush DNS Cache
-            </button>
-            <button class="btn-action" id="btn-open-router" title="Open router control center directly inside NetGuardian">
-              <span>🌐</span> In-App Router Console
-            </button>
+          <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: space-between;">
+            <button onclick="handleClearOutageLog()" class="btn-ghost" style="color: #94a3b8; font-size: 11px;">🗑️ Clear Log</button>
+            <div style="display: flex; gap: 8px;">
+              <button onclick="closeOutageModal()" class="btn-secondary">Close</button>
+              <button onclick="copyOutageReport()" class="btn-boost" style="background: linear-gradient(135deg, #0284c7, #2563eb);">📋 Copy ISP Report</button>
+            </div>
           </div>
         </div>
-
-        <div id="action-feedback" class="action-feedback hidden">
-          <!-- Status feedback messages -->
-        </div>
-      </section>
+      </div>
     </main>
   </div>
 

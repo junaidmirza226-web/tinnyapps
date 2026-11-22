@@ -10,7 +10,7 @@ import time
 import subprocess
 from typing import Dict, Any, Optional
 
-CURRENT_VERSION = "1.2.1"
+CURRENT_VERSION = "2.0.0"
 
 def find_workspace_dist_exe() -> Optional[str]:
     """Resolves the candidate updated executable from the workspace dist folder."""

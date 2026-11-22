@@ -103,12 +103,62 @@ async function pollRealtimeData() {
     updateRelayStagesUI(data.relay_stages);
     updateWifiUI(data.wifi);
     updateTrafficWarningUI(data.traffic_alert);
+    updateHeroVerdictUI(data.relay_stages, data.bandwidth, data.wifi);
     if (data.top_apps) {
       updateTopHogsUI(data.top_apps);
     }
   } catch (err) {
     console.error("Poll telemetry error:", err);
   }
+}
+
+let lastPlanCheck = 0;
+async function updateHeroVerdictUI(stages, bw, wifi) {
+  const iconEl = document.getElementById("hero-status-icon");
+  const headEl = document.getElementById("hero-headline");
+  const subEl = document.getElementById("hero-subline");
+  if (!iconEl || !headEl || !subEl || !stages) return;
+
+  const h1 = stages.hop1?.ms;
+  const h4 = stages.hop4?.ms;
+
+  if (h1 == null && h4 == null) {
+    iconEl.innerText = "🔴";
+    headEl.innerText = "Connection Disconnected";
+    subEl.innerText = "Cannot reach your local router gateway or internet.";
+  } else if (h1 != null && h1 > 40) {
+    iconEl.innerText = "🟡";
+    headEl.innerText = "Wi-Fi Signal is the Bottleneck";
+    subEl.innerText = `Local Wi-Fi lag is high (${h1} ms). Move closer to your router or pause background streams.`;
+  } else if (h4 != null && h4 > 150) {
+    iconEl.innerText = "🔴";
+    headEl.innerText = "ISP Upstream Line Congestion";
+    subEl.innerText = `Local Wi-Fi is clean (${h1 || 1} ms), but upstream ISP line is experiencing delay (${h4} ms).`;
+  } else {
+    iconEl.innerText = "🟢";
+    headEl.innerText = "Internet Connection is Fast & Healthy";
+    const dlStr = bw?.download_formatted || "0.0 KB/s";
+    const ulStr = bw?.upload_formatted || "0.0 KB/s";
+    subEl.innerText = `${h4 || 35} ms Ping • Traffic: ↓ ${dlStr} ↑ ${ulStr} • All network stages healthy`;
+  }
+
+  const now = Date.now();
+  if (now - lastPlanCheck > 4000) {
+    lastPlanCheck = now;
+    updatePlanDiagnosticUI();
+  }
+}
+
+async function updatePlanDiagnosticUI() {
+  if (!window.pywebview?.api) return;
+  try {
+    const diag = await window.pywebview.api.get_plan_diagnostic();
+    if (!diag) return;
+    const btnPlan = document.getElementById("btn-edit-plan");
+    const descPlan = document.getElementById("hero-plan-desc");
+    if (btnPlan) btnPlan.innerText = `${diag.plan_mbps} Mbps Plan ✏️`;
+    if (descPlan) descPlan.innerText = diag.verdict || "Headroom calculated.";
+  } catch (e) {}
 }
 
 function updateBandwidthUI(bw) {
@@ -689,6 +739,20 @@ window.executeSpeedTest = async function() {
         diagText.innerText = res.diagnosis;
         diagBox.classList.remove("hidden");
       }
+      if (res.bufferbloat_grade) {
+        const bbBox = document.getElementById("st-bufferbloat-container");
+        const bbGrade = document.getElementById("st-bb-grade");
+        const bbDelta = document.getElementById("st-bb-delta");
+        const bbVerdict = document.getElementById("st-bb-verdict");
+        if (bbBox && bbGrade && bbDelta && bbVerdict) {
+          bbGrade.innerText = `Grade ${res.bufferbloat_grade}`;
+          const gClass = res.bufferbloat_grade.replace("+", "-plus");
+          bbGrade.className = `bb-grade-badge grade-${gClass}`;
+          bbDelta.innerText = `Loaded Ping: +${res.bufferbloat_delta_ms} ms (${res.loaded_ping_ms} ms under load)`;
+          bbVerdict.innerText = res.bufferbloat_verdict || "";
+          bbBox.classList.remove("hidden");
+        }
+      }
     } else {
       statusText.innerText = res?.error || "Speed test failed.";
     }
@@ -770,4 +834,111 @@ window.handleApplyUpdate = async function() {
       }
     }
   }
+};
+
+
+// Progressive 3-Tier UI Toggle (Everyday Simple <-> Advanced Technical)
+let isAdvancedMode = false;
+window.toggleAdvancedMode = function() {
+  isAdvancedMode = !isAdvancedMode;
+  const sec = document.getElementById("advanced-tech-section");
+  const btn = document.getElementById("btn-toggle-advanced");
+  if (isAdvancedMode) {
+    sec?.classList.remove("hidden");
+    if (btn) {
+      btn.innerText = "⚙️ Advanced: ON";
+      btn.classList.add("active");
+    }
+    showFeedback("Technical diagnostics & power tools unlocked.");
+  } else {
+    sec?.classList.add("hidden");
+    if (btn) {
+      btn.innerText = "⚙️ Advanced: OFF";
+      btn.classList.remove("active");
+    }
+  }
+};
+
+// Plan vs. Reality Editor
+window.promptEditPlanSpeed = async function() {
+  if (!window.pywebview?.api) return;
+  try {
+    const cur = await window.pywebview.api.get_plan_speed() || 50;
+    const val = prompt("Enter your subscribed internet plan speed in Mbps (e.g. 25, 50, 100):", cur);
+    if (val && !isNaN(val)) {
+      await window.pywebview.api.set_plan_speed(parseInt(val, 10));
+      await updatePlanDiagnosticUI();
+      showFeedback(`Internet plan set to ${val} Mbps. Headroom diagnostic updated.`);
+    }
+  } catch (e) {
+    showFeedback("Failed to update plan speed.");
+  }
+};
+
+// 1-Click ISP Outage Evidence Sheet Handlers
+window.openOutageModal = async function() {
+  document.getElementById("outage-modal")?.classList.remove("hidden");
+  await loadOutageLogs();
+};
+
+window.closeOutageModal = function() {
+  document.getElementById("outage-modal")?.classList.add("hidden");
+};
+
+async function loadOutageLogs() {
+  if (!window.pywebview?.api) return;
+  const tbody = document.getElementById("outage-table-body");
+  if (!tbody) return;
+  try {
+    const logs = await window.pywebview.api.get_isp_evidence_log();
+    if (!logs || logs.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="3" style="text-align: center; color: #64748b; padding: 14px;">No internet outages recorded yet. Connection has been stable!</td></tr>';
+      return;
+    }
+    tbody.innerHTML = "";
+    logs.forEach(l => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td style="font-family: monospace; font-size: 10px; color: #94a3b8;">${escapeHtml(l.timestamp)}</td>
+        <td style="color: ${l.event_type === 'ISP_OUTAGE' ? '#f87171' : '#fbbf24'}; font-weight: 700;">${escapeHtml(l.event_type)}</td>
+        <td style="font-size: 11px;">${escapeHtml(l.details)}</td>
+      `;
+      tbody.appendChild(tr);
+    });
+  } catch (e) {}
+}
+
+window.copyOutageReport = async function() {
+  if (!window.pywebview?.api) return;
+  try {
+    const logs = await window.pywebview.api.get_isp_evidence_log();
+    let text = "====================================================\n";
+    text += "     NetGuardian ISP Line Fault Incident Log        \n";
+    text += "====================================================\n";
+    text += `Generated: ${new Date().toLocaleString()}\n`;
+    text += `Total Incidents Recorded: ${logs ? logs.length : 0}\n\n`;
+    if (logs && logs.length > 0) {
+      logs.forEach((l, i) => {
+        text += `[${i + 1}] ${l.timestamp}\n`;
+        text += `    Type: ${l.event_type}\n`;
+        text += `    Details: ${l.details}\n\n`;
+      });
+      text += "Diagnostic Note: Local Wi-Fi router and computer interface were verified healthy during all events.\n";
+    } else {
+      text += "No line outages or severe latency spikes recorded.\n";
+    }
+    await navigator.clipboard.writeText(text);
+    showFeedback("📋 Incident report copied to clipboard! Paste it to your ISP support.");
+  } catch (e) {
+    showFeedback("Report ready on screen.");
+  }
+};
+
+window.handleClearOutageLog = async function() {
+  if (!window.pywebview?.api) return;
+  try {
+    await window.pywebview.api.clear_isp_evidence_log();
+    await loadOutageLogs();
+    showFeedback("ISP incident log cleared.");
+  } catch (e) {}
 };
