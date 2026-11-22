@@ -278,25 +278,68 @@ class NetGuardianBridge:
         return {"success": success, "speed_mbps": speed_mbps}
 
     def get_plan_diagnostic(self) -> Dict[str, Any]:
-        """'You Pay For X, You Get Y' intelligent bottleneck detector."""
+        """
+        'You Pay For X, You Get Y' intelligent bottleneck detector.
+
+        Issue 5 calibration: `calculated_ceiling_mbps` is already real usable
+        throughput (radio overhead deducted in WlanEngine.estimate_ceiling).
+        It is therefore compared to the plan *directly* with an explicit headroom
+        margin, instead of the old `ceiling < plan * 0.65` fudge which declared a
+        50.5 Mbps ceiling "easily delivers" a 50 Mbps plan.
+        """
         from core.config import get_plan_speed
         plan = get_plan_speed()
         wifi = WlanEngine.get_wifi_diagnostics()
-        ceiling_mbps = wifi.get("calculated_ceiling_mbps", 0.0) if wifi.get("connected") else 0.0
+        connected = bool(wifi.get("connected"))
+        ceiling_mbps = wifi.get("calculated_ceiling_mbps", 0.0) if connected else 0.0
+        raw_link = wifi.get("link_rate_mbps", wifi.get("rx_mbps", 0.0))
+        overhead = wifi.get("overhead_percent", 0)
+        protocol = wifi.get("phy_type", "Wi-Fi")
 
-        if not wifi.get("connected"):
+        # Headroom bands: a plan is only genuinely "delivered" if the usable
+        # Wi-Fi ceiling clears it with margin for other devices and overhead spikes.
+        COMFORT = 1.15   # ceiling >= 115% of plan -> comfortable
+        BORDERLINE = 0.90  # ceiling >= 90% of plan -> borderline / no headroom
+
+        ratio = (ceiling_mbps / plan) if plan > 0 else 0.0
+
+        if not connected:
             verdict = "⚠️ Wi-Fi Disconnected. Unable to calculate throughput bottleneck."
             bottleneck = "DISCONNECTED"
-        elif ceiling_mbps < (plan * 0.65):
-            verdict = f"🔴 Wi-Fi Wall Bottleneck: You pay for {plan} Mbps, but your current Wi-Fi ceiling is limited to {ceiling_mbps} Mbps due to distance or walls."
-            bottleneck = "WIFI"
-        else:
-            verdict = f"🟢 Full Throughput Available: Your Wi-Fi link ({ceiling_mbps} Mbps) easily delivers your full {plan} Mbps plan."
+        elif ceiling_mbps <= 0:
+            verdict = f"⚠️ Wi-Fi link rate unavailable. Cannot verify your {plan} Mbps plan right now."
+            bottleneck = "UNKNOWN"
+        elif ratio >= COMFORT:
+            headroom = ceiling_mbps - plan
+            verdict = (
+                f"🟢 Full Throughput Available: your usable Wi-Fi capacity ({ceiling_mbps} Mbps) "
+                f"clears your {plan} Mbps plan with {round(headroom, 1)} Mbps spare."
+            )
             bottleneck = "CLEAN"
+        elif ratio >= BORDERLINE:
+            gap = plan - ceiling_mbps
+            verdict = (
+                f"🟡 Borderline: your {plan} Mbps plan is right at the edge of what this "
+                f"{protocol} link can carry (usable {ceiling_mbps} Mbps after {overhead}% radio overhead). "
+                f"You're {round(abs(gap), 1)} Mbps {'short' if gap > 0 else 'over'} with no headroom "
+                f"— other devices or distance will push you under plan speed."
+            )
+            bottleneck = "BORDERLINE"
+        else:
+            verdict = (
+                f"🔴 Wi-Fi Wall Bottleneck: you pay for {plan} Mbps, but this {protocol} link can only "
+                f"carry about {ceiling_mbps} Mbps of real traffic (raw {raw_link} Mbps minus {overhead}% "
+                f"radio overhead). Move closer to the router or upgrade to Wi-Fi 5/6."
+            )
+            bottleneck = "WIFI"
 
         return {
             "plan_mbps": plan,
             "wifi_ceiling_mbps": ceiling_mbps,
+            "raw_link_mbps": raw_link,
+            "overhead_percent": overhead,
+            "protocol": protocol,
+            "ratio": round(ratio, 2),
             "bottleneck": bottleneck,
             "verdict": verdict
         }

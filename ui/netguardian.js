@@ -168,7 +168,16 @@ async function updatePlanDiagnosticUI() {
     const btnPlan = document.getElementById("btn-edit-plan");
     const descPlan = document.getElementById("hero-plan-desc");
     if (btnPlan) btnPlan.innerText = `${diag.plan_mbps} Mbps Plan ✏️`;
-    if (descPlan) descPlan.innerText = diag.verdict || "Headroom calculated.";
+    if (descPlan) {
+      descPlan.innerText = diag.verdict || "Headroom calculated.";
+      // Colour-code the plan verdict so a borderline link is visibly amber, not green
+      const tone = diag.bottleneck === "WIFI" || diag.bottleneck === "DISCONNECTED"
+        ? "text-red"
+        : diag.bottleneck === "BORDERLINE" || diag.bottleneck === "UNKNOWN"
+          ? "text-amber"
+          : "text-green";
+      descPlan.className = `plan-bar-desc ${tone}`;
+    }
   } catch (e) {}
 }
 
@@ -188,7 +197,9 @@ function updateRelayStagesUI(stages) {
   const h1Box = document.getElementById("hop1-box");
   const h1Target = document.getElementById("hop1-target");
 
-  if (h1Target) h1Target.innerText = h1.target || "Gateway";
+  // Show which method confirmed the gateway (Issue 4: hotspots refuse TCP probes)
+  const methodNote = h1.method === "arp" ? " (ARP)" : h1.method === "route" ? " (via route)" : "";
+  if (h1Target) h1Target.innerText = (h1.target || "Gateway") + methodNote;
 
   if (h1.ms !== null) {
     h1MsEl.innerText = `${h1.ms} ms`;
@@ -318,6 +329,15 @@ function updateWifiUI(wifi) {
     txText.innerText = `${wifi.tx_mbps} Mbps`;
     bssidText.innerText = wifi.bssid || "Auto";
     ceilingVal.innerHTML = `<span class="text-green font-bold">${wifi.calculated_ceiling_mbps || 0} Mbps</span> <span style="font-size: 11px; color: #94a3b8; font-weight: normal;">(${wifi.calculated_ceiling_mbytes || "0 MB/s"})</span>`;
+    // Issue 5: show the arithmetic so the ceiling is never a mystery number
+    const ceilingSubEl = document.getElementById("wifi-ceiling-sub");
+    if (ceilingSubEl) {
+      if (wifi.link_rate_mbps && wifi.overhead_percent) {
+        ceilingSubEl.innerText = `Raw ${wifi.phy_type || "Wi-Fi"} link is ${wifi.link_rate_mbps} Mbps. After ${wifi.overhead_percent}% radio & protocol overhead (headers, ACKs, half-duplex), about ${wifi.calculated_ceiling_mbps} Mbps of real download traffic is possible.`;
+      } else {
+        ceilingSubEl.innerText = "Estimated maximum download limit based on current Wi-Fi link rate and airtime.";
+      }
+    }
   } else {
     ssidBadge.innerText = "Disconnected";
     sigText.innerText = "No Wi-Fi";

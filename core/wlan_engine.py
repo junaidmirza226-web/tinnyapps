@@ -70,7 +70,50 @@ PHY_TYPE_NAMES = {
     10: "802.11be (Wi-Fi 7)"
 }
 
+# Real-world TCP throughput as a fraction of the raw PHY link rate.
+# A 72.2 Mbps 802.11n link can never deliver 72 Mbps of downloads: management
+# frames, ACKs, contention windows, half-duplex turnaround and the ~10-15%
+# TCP/IP overhead all eat into it. These figures are deliberately conservative.
+PHY_USABLE_RATIO = {
+    1: 0.30,   # legacy DSSS
+    2: 0.30,   # 802.11b
+    3: 0.40,   # 802.11a
+    4: 0.38,   # 802.11g
+    7: 0.35,   # Wi-Fi 4  - heaviest relative overhead (long preambles, legacy rates)
+    8: 0.45,   # Wi-Fi 5  - better aggregation
+    9: 0.52,   # Wi-Fi 6/6E - OFDMA + MU-MIMO gain airtime efficiency
+    10: 0.55,  # Wi-Fi 7
+}
+DEFAULT_USABLE_RATIO = 0.40
+
+
 class WlanEngine:
+    @staticmethod
+    def estimate_ceiling(rx_mbps: float, phy_code: Optional[int] = None) -> Dict[str, Any]:
+        """
+        Converts a raw Wi-Fi link rate into the realistic maximum download
+        throughput, applying radio-protocol overhead (Issue 5).
+
+        Returns the usable Mbps plus the transparency numbers the UI shows,
+        so the user can see exactly how much was deducted and why.
+        """
+        try:
+            rx = float(rx_mbps or 0.0)
+        except (TypeError, ValueError):
+            rx = 0.0
+
+        ratio = PHY_USABLE_RATIO.get(phy_code, DEFAULT_USABLE_RATIO)
+        usable = rx * ratio
+        overhead_pct = round((1.0 - ratio) * 100)
+
+        return {
+            "raw_mbps": round(rx, 1),
+            "usable_mbps": round(usable, 1),
+            "usable_mbytes": round(usable / 8.0, 1),
+            "efficiency_ratio": ratio,
+            "overhead_percent": overhead_pct,
+            "protocol": PHY_TYPE_NAMES.get(phy_code, "802.11"),
+        }
     @staticmethod
     def get_wifi_diagnostics() -> Dict[str, Any]:
         """
@@ -137,12 +180,10 @@ class WlanEngine:
                     profile = str(conn.strProfileName)
                     bssid = ":".join(f"{b & 0xff:02X}" for b in assoc.dot11Bssid)
 
-                    # Real physical download ceiling estimation:
-                    # In Wi-Fi, real throughput is physically capped at roughly 35-50% of the raw PHY rate
-                    # because of protocol headers, airtime sharing, and half-duplex arbitration.
-                    efficiency = 0.35 if phy_code == 7 else 0.45
-                    max_dl_mbps = rx_mbps * efficiency
-                    max_dl_mbytes = round(max_dl_mbps / 8.0, 1)
+                    # Real physical download ceiling estimation (Issue 5):
+                    # real throughput is capped well below the raw PHY rate because of
+                    # protocol headers, airtime sharing, and half-duplex arbitration.
+                    ceiling = WlanEngine.estimate_ceiling(rx_mbps, phy_code)
 
                     # Signal health analysis
                     if signal >= 80:
@@ -165,8 +206,11 @@ class WlanEngine:
                         "rx_mbps": rx_mbps,
                         "tx_mbps": tx_mbps,
                         "phy_type": phy_str,
-                        "calculated_ceiling_mbps": round(max_dl_mbps, 1),
-                        "calculated_ceiling_mbytes": f"{max_dl_mbytes} MB/s"
+                        "link_rate_mbps": ceiling["raw_mbps"],
+                        "overhead_percent": ceiling["overhead_percent"],
+                        "efficiency_ratio": ceiling["efficiency_ratio"],
+                        "calculated_ceiling_mbps": ceiling["usable_mbps"],
+                        "calculated_ceiling_mbytes": f"{ceiling['usable_mbytes']} MB/s"
                     }
                 finally:
                     wlan.WlanFreeMemory(pData)
@@ -201,6 +245,15 @@ class WlanEngine:
                 rx = float(rx_match.group(1)) if rx_match else 72.0
                 tx = float(tx_match.group(1)) if tx_match else 72.0
 
+                # Map the netsh radio-type string onto a PHY code so the same
+                # overhead table is used in both code paths (Issue 5).
+                radio_str = radio_match.group(1).strip() if radio_match else "802.11n"
+                phy_code = next(
+                    (code for code, name in PHY_TYPE_NAMES.items() if name in radio_str),
+                    None,
+                )
+                ceiling = WlanEngine.estimate_ceiling(rx, phy_code)
+
                 return {
                     "connected": True,
                     "interface": "Wi-Fi Adapter",
@@ -211,9 +264,12 @@ class WlanEngine:
                     "signal_health": "Good" if signal > 60 else "Weak",
                     "rx_mbps": rx,
                     "tx_mbps": tx,
-                    "phy_type": radio_match.group(1).strip() if radio_match else "802.11n",
-                    "calculated_ceiling_mbps": round(rx * 0.4, 1),
-                    "calculated_ceiling_mbytes": f"{round((rx * 0.4) / 8.0, 1)} MB/s"
+                    "phy_type": ceiling["protocol"],
+                    "link_rate_mbps": ceiling["raw_mbps"],
+                    "overhead_percent": ceiling["overhead_percent"],
+                    "efficiency_ratio": ceiling["efficiency_ratio"],
+                    "calculated_ceiling_mbps": ceiling["usable_mbps"],
+                    "calculated_ceiling_mbytes": f"{ceiling['usable_mbytes']} MB/s"
                 }
         except Exception:
             pass
