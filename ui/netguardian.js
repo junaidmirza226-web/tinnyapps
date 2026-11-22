@@ -120,8 +120,11 @@ async function updateHeroVerdictUI(stages, bw, wifi) {
   if (!iconEl || !headEl || !subEl || !stages) return;
 
   const h1 = stages.hop1?.ms;
+  const h3 = stages.hop3?.ms;
   const h4 = stages.hop4?.ms;
 
+  // Diagnostic order must mirror core/network_telemetry.py get_relay_stages():
+  // local-first, then home bridge, then ISP peering, then global internet.
   if (h1 == null && h4 == null) {
     iconEl.innerText = "🔴";
     headEl.innerText = "Connection Disconnected";
@@ -130,6 +133,14 @@ async function updateHeroVerdictUI(stages, bw, wifi) {
     iconEl.innerText = "🟡";
     headEl.innerText = "Wi-Fi Signal is the Bottleneck";
     subEl.innerText = `Local Wi-Fi lag is high (${h1} ms). Move closer to your router or pause background streams.`;
+  } else if (stages.lag_stage === "hop2") {
+    iconEl.innerText = "🟡";
+    headEl.innerText = "Home Bridge Latency";
+    subEl.innerText = `Your sub-router/bridge is lagging at ${stages.hop2?.ms} ms. Check the cable or link between routers.`;
+  } else if (h3 != null && h3 > 120) {
+    iconEl.innerText = "🔴";
+    headEl.innerText = "Upstream ISP Peering Congestion";
+    subEl.innerText = `Your home network is fast (${h1 ?? 1} ms), but the ISP peering node is lagging (${h3} ms). This is outside your home — report it to your ISP.`;
   } else if (h4 != null && h4 > 150) {
     iconEl.innerText = "🔴";
     headEl.innerText = "ISP Upstream Line Congestion";
