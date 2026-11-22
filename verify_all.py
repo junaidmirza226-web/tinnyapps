@@ -29,6 +29,7 @@ def test_syntax():
         "core/secrets.py",
         "core/history.py",
         "core/router_client.py",
+        "core/isp_report.py",
         "core/speed_test.py",
         "core/router_ai.py",
         "core/updater.py",

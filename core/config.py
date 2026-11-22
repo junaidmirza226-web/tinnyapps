@@ -12,7 +12,7 @@ from typing import Dict, Any, List
 
 # Clean, 100% dynamic defaults (zero hardcoded personal IPs, MACs, or device names)
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "version": "2.4.0",
+    "version": "2.5.0",
     "gateway_ip": "auto",
     "plan_speed_mbps": 50,  # Default for "You Pay for X, You Get Y" diagnostic
     "dns_targets": [
