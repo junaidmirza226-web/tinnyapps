@@ -222,6 +222,12 @@ function updateRelayStagesUI(stages) {
   const h3MsEl = document.getElementById("hop3-ms");
   const h3DotEl = document.getElementById("hop3-dot");
   const h3Box = document.getElementById("hop3-box");
+  const h3TargetEl = document.getElementById("hop3-target");
+  if (h3TargetEl && h3.target) {
+    h3TargetEl.innerText = h3.source === "isp_dns"
+      ? `Your ISP DNS (${h3.target})`
+      : `Nearest Peering (${h3.target})`;
+  }
   if (h3.ms !== null) {
     h3MsEl.innerText = `${h3.ms} ms`;
     applyHopHealth(h3.ms, 50, 120, h3MsEl, h3DotEl, h3Box);
