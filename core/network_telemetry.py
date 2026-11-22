@@ -224,6 +224,7 @@ class NetworkTelemetry:
 
         # Cache for background subnet ARP sweep
         self._subnet_cache: Dict[str, str] = {}
+        self._device_first_seen: Dict[str, float] = {}
         self._is_sweeping = False
 
         # Hop pings (ms)
@@ -975,8 +976,8 @@ class NetworkTelemetry:
                 # Modern Smartphone private/randomized MAC check (IEEE 802 locally administered bit)
                 first_byte = mac_parts[0] if mac_parts else 0
                 if (first_byte & 0x02) != 0:
-                    name = "Smartphone (Tap to Tag Model)"
-                    model = "Mobile Device (Android / iOS Private Wi-Fi MAC)"
+                    name = "Smartphone"
+                    model = "Private Wi-Fi MAC"
                     dev_type = "phone"
                 else:
                     name = f"Network Device ({oui.upper()})"
@@ -991,6 +992,21 @@ class NetworkTelemetry:
                     pass
 
             is_tagged = (ip_str in tagged) or (mac_str.lower() in tagged)
+
+            # Track device connection time / uptime
+            now_ts = time.time()
+            track_key = mac_str.lower() if mac_str and mac_str != "--" else ip_str
+            if track_key not in self._device_first_seen:
+                self._device_first_seen[track_key] = now_ts
+            uptime_sec = max(0.0, now_ts - self._device_first_seen[track_key])
+            if uptime_sec < 60:
+                uptime_str = "Just connected"
+            elif uptime_sec < 3600:
+                uptime_str = f"{int(uptime_sec // 60)}m online"
+            else:
+                hrs = int(uptime_sec // 3600)
+                mins = int((uptime_sec % 3600) // 60)
+                uptime_str = f"{hrs}h {mins}m online"
 
             # Sprint 3 / Feature A: prefer a real protocol-discovered name over a
             # MAC OUI guess. A user's own tag always wins over discovery.
@@ -1021,6 +1037,7 @@ class NetworkTelemetry:
                 "is_self": is_self,
                 "is_online": True,
                 "status_text": "Online",
+                "uptime_str": uptime_str,
                 "is_blocked": is_device_blocked(mac_str),
                 "is_tagged": is_tagged,
                 "discovered_name": friendly,

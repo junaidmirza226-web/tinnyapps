@@ -44,6 +44,7 @@ const initPoller = setInterval(() => {
 setTimeout(() => clearInterval(initPoller), 5000);
 
 function initNetGuardian() {
+  applyAdvancedMode();
   setupEventListeners();
   loadInitialDevices();
   startRealtimeLoop();
@@ -211,8 +212,18 @@ async function updatePlanDiagnosticUI() {
 
 function updateBandwidthUI(bw) {
   if (!bw) return;
-  document.getElementById("live-dl-text").innerText = bw.download_formatted || "0.0 KB/s";
-  document.getElementById("live-ul-text").innerText = bw.upload_formatted || "0.0 KB/s";
+  const dl = bw.download_formatted || "0.0 KB/s";
+  const ul = bw.upload_formatted || "0.0 KB/s";
+
+  const heroDl = document.getElementById("hero-live-dl");
+  const heroUl = document.getElementById("hero-live-ul");
+  if (heroDl) heroDl.innerText = dl;
+  if (heroUl) heroUl.innerText = ul;
+
+  const liveDl = document.getElementById("live-dl-text");
+  const liveUl = document.getElementById("live-ul-text");
+  if (liveDl) liveDl.innerText = dl;
+  if (liveUl) liveUl.innerText = ul;
 }
 
 function updateRelayStagesUI(stages) {
@@ -520,17 +531,21 @@ async function loadInitialDevices(sweepNow = false) {
       row.innerHTML = `
         <div class="device-left">
           <span class="device-icon">${icon}</span>
-          <div>
+          <div class="device-info-col">
             <strong class="device-name">${escapeHtml(d.name || "Connected Device")}</strong>
             <span class="device-sub">${escapeHtml(d.model || "")}</span>
             <span class="device-sub-meta">${escapeHtml(d.ip)} • ${escapeHtml(d.mac)}${renderDiscoveryBadge(d)}</span>
-            ${renderLiveRate(d)}
           </div>
         </div>
-        <div class="device-right-actions">
+        <div class="device-mid-col">
+          <span class="device-uptime-badge" title="Connection duration">🟢 ${escapeHtml(d.uptime_str || "Online")}</span>
           ${originTag}
           <span class="device-tag ${tagClass}">${tagText}</span>
-          ${statusTag}
+        </div>
+        <div class="device-rate-col">
+          ${renderLiveRate(d)}
+        </div>
+        <div class="device-right-actions">
           ${d.is_blocked ? `<span class="device-tag tag-blocked" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239,68,68,0.4);">BLOCKED</span>` : ""}
           ${showTagBtn ? `<button class="btn-tag-device" onclick="openTagModal('${escapeHtml(d.ip)}', '${escapeHtml(d.name || "")}', '${escapeHtml(d.model || "")}', '${escapeHtml(d.mac || "")}')">${d.is_tagged ? "✏️ Tag Model" : "🏷️ Tag Family"}</button>` : ""}
           ${(!d.is_self && !d.is_gateway && d.mac && d.mac !== "--") ? 
@@ -567,7 +582,7 @@ function renderDiscoveryBadge(d) {
   return ` <span class="device-tag tag-discovery" title="Name detected via ${escapeHtml(d.discovery_source)}">🔎 ${escapeHtml(label)}${escapeHtml(svc)}</span>`;
 }
 
-// Renders ↓/↑ only when a number is genuinely measured. Never invents 0 KB/s.
+// Renders ↓/↑ in dedicated aligned column.
 function renderLiveRate(d) {
   const r = d.live_rate || {};
   const hasDl = r.dl_bps !== null && r.dl_bps !== undefined && r.dl_bps > 0;
@@ -575,16 +590,16 @@ function renderLiveRate(d) {
 
   if (hasDl || hasUl) {
     const kind = r.confidence === "measured" ? "measured" : "estimated";
-    return `<span class="device-rate" title="${kind} live throughput">
-      <span class="rate-dl">↓ ${escapeHtml(r.dl_formatted || "0 B/s")}</span>
-      <span class="rate-ul">↑ ${escapeHtml(r.ul_formatted || "0 B/s")}</span>
-    </span>`;
+    return `<div class="device-rate-box" title="${kind} live throughput">
+      <span class="rate-dl font-mono">↓ ${escapeHtml(r.dl_formatted || "0 B/s")}</span>
+      <span class="rate-ul font-mono">↑ ${escapeHtml(r.ul_formatted || "0 B/s")}</span>
+    </div>`;
   }
 
-  if (r.confidence === "unavailable") {
-    return `<span class="device-rate device-rate-idle" title="Per-device traffic cannot be seen from this PC without router login">↓ — &nbsp; ↑ —</span>`;
-  }
-  return "";
+  return `<div class="device-rate-box device-rate-idle" title="Device live speed">
+    <span class="rate-dl font-mono" style="color: #64748b;">↓ 0 B/s</span>
+    <span class="rate-ul font-mono" style="color: #64748b;">↑ 0 B/s</span>
+  </div>`;
 }
 
 // Modal Handlers for Device Tagging

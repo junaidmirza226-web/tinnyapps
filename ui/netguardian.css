@@ -513,14 +513,47 @@ body {
   padding-right: 4px;
 }
 
+.hero-speed-box {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 8px 16px;
+}
+.hero-speed-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.hero-speed-lbl {
+  font-size: 9px;
+  letter-spacing: 0.5px;
+  color: #94a3b8;
+  font-weight: 700;
+}
+.hero-speed-val {
+  font-size: 15px;
+  font-family: monospace;
+  font-weight: 800;
+  margin-top: 2px;
+}
+.hero-speed-divider {
+  width: 1px;
+  height: 24px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
 .device-row {
   background-color: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--border-card);
-  padding: 8px 10px;
+  padding: 10px 14px;
   border-radius: 8px;
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
   align-items: center;
+  gap: 16px;
 }
 .device-row:hover {
   background-color: rgba(255, 255, 255, 0.05);
@@ -530,15 +563,23 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+.device-info-col {
+  min-width: 0;
 }
 .device-icon {
-  font-size: 18px;
+  font-size: 20px;
+  flex-shrink: 0;
 }
 .device-name {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   color: #fff;
   display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .device-sub {
   font-size: 11px;
@@ -552,32 +593,50 @@ body {
   color: var(--text-dim);
 }
 
-/* Sprint 3: discovery source pill (how the friendly name was learned) */
-.device-tag.tag-discovery {
-  background: rgba(168, 85, 247, 0.14);
-  color: #c4b5fd;
-  border: 1px solid rgba(168, 85, 247, 0.32);
-  font-size: 9px;
-  padding: 1px 6px;
-  border-radius: 5px;
+.device-mid-col {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.device-uptime-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  padding: 3px 8px;
+  border-radius: 6px;
   white-space: nowrap;
 }
 
-/* Sprint 3: live per-device throughput */
-.device-rate {
-  display: inline-flex;
-  gap: 8px;
-  margin-top: 3px;
-  font-size: 10px;
-  font-family: monospace;
-  font-weight: 600;
+.device-rate-col {
+  flex-shrink: 0;
 }
-.device-rate .rate-dl { color: var(--color-green); }
-.device-rate .rate-ul { color: var(--color-cyan); }
-.device-rate-idle {
-  color: var(--text-dim);
-  font-weight: 400;
-  cursor: help;
+.device-rate-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 4px 10px;
+  border-radius: 6px;
+  min-width: 100px;
+}
+.device-rate-box .rate-dl {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-green);
+}
+.device-rate-box .rate-ul {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-cyan);
+}
+.device-rate-idle .rate-dl,
+.device-rate-idle .rate-ul {
+  color: #64748b !important;
 }
 
 .device-right-actions {
