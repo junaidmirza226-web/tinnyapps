@@ -455,6 +455,80 @@ _discovery: Optional[DeviceIdentityDiscovery] = None
 _discovery_lock = threading.Lock()
 
 
+def merge_router_names(identity: Dict[str, Dict[str, Any]],
+                       name_map: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """
+    Folds the router's DHCP lease table into discovery results (Sprint 6).
+
+    Why this matters: phones use randomised private Wi-Fi MACs and ignore
+    multicast, so mDNS/SSDP/NetBIOS can never name them. The router's DHCP table
+    is the only authoritative source, because the phone hands the router its
+    hostname when it requests an address.
+
+    Precedence rules (highest first):
+      1. a name already found by an active protocol on this device (mDNS/SSDP)
+      2. the router's DHCP hostname
+      3. nothing - callers keep their own label
+    A DHCP name is tagged source="router_dhcp" so the UI can say where it came
+    from, and it never overwrites a real protocol-discovered name.
+    """
+    if not name_map:
+        return identity
+
+    by_mac = name_map.get("by_mac") or {}
+    by_ip = name_map.get("by_ip") or {}
+    if not by_mac and not by_ip:
+        return identity
+
+    merged = {ip: dict(data) for ip, data in (identity or {}).items()}
+
+    # Index what discovery already knows by MAC so DHCP entries can attach to
+    # IPs that protocols found even under a different address.
+    mac_to_ip = {}
+    for ip, data in merged.items():
+        mac = (data.get("mac") or "").lower()
+        if mac:
+            mac_to_ip[mac] = ip
+
+    for mac, lease in by_mac.items():
+        mac = (mac or "").lower()
+        if not mac:
+            continue
+        ip = (lease.get("ip") or "").strip() or mac_to_ip.get(mac, "")
+        if not ip:
+            continue   # we only enrich devices we can actually locate on the LAN
+
+        dhcp_name = (lease.get("name") or "").strip()
+        entry = merged.setdefault(ip, {})
+        entry.setdefault("mac", mac)
+
+        if dhcp_name:
+            existing = (entry.get("friendly_name") or "").strip()
+            existing_sources = entry.get("sources") or []
+            # Only fill a gap; a live mDNS/SSDP/NetBIOS answer is better evidence
+            protocol_named = any(src in ("mdns", "ssdp", "netbios", "llmnr")
+                                 for src in existing_sources)
+            if not existing or not protocol_named:
+                entry["friendly_name"] = dhcp_name
+                entry["discovery"] = "router_dhcp"
+                sources = set(existing_sources) | {"router_dhcp"}
+                entry["sources"] = sorted(sources)
+
+    # Leases keyed by IP that the ARP table has not seen yet still help: they
+    # prove the device exists even when it is not currently responding.
+    for ip, lease in by_ip.items():
+        if ip not in merged and lease.get("name"):
+            merged[ip] = {
+                "friendly_name": lease["name"],
+                "mac": lease.get("mac", ""),
+                "discovery": "router_dhcp",
+                "sources": ["router_dhcp"],
+                "dhcp_only": True,
+            }
+
+    return merged
+
+
 def get_discovery() -> DeviceIdentityDiscovery:
     global _discovery
     with _discovery_lock:

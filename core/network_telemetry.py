@@ -57,7 +57,17 @@ class SharedTelemetryHub:
             pass
         return None
 
-iphlpapi = ctypes.WinDLL("iphlpapi.dll")
+# Windows-only library. On Windows this resolves exactly as before; on other
+# platforms (CI / Linux dev boxes / verify_all.py syntax+runtime tiers) we fall
+# back to a lazy proxy so the module still imports and every call site's
+# try/except yields "unavailable" instead of an ImportError at module load.
+if hasattr(ctypes, "WinDLL"):
+    iphlpapi = ctypes.WinDLL("iphlpapi.dll")
+else:  # pragma: no cover - non-Windows only
+    class _MissingWin32:
+        def __getattr__(self, name):
+            raise OSError(f"Win32 API {name} is unavailable on this platform")
+    iphlpapi = _MissingWin32()
 
 # --- MIB_IF_ROW2 Structure for Bandwidth ---
 class MIB_IF_ROW2(ctypes.Structure):
@@ -164,7 +174,11 @@ from core.config import load_config, tag_device, is_device_blocked, update_house
 from core.device_discovery import get_discovery
 from core.device_bandwidth import get_meter
 
-import winreg
+try:
+    import winreg          # Windows registry (adapter + PC model lookup)
+except ImportError:        # pragma: no cover - non-Windows only
+    winreg = None
+
 from concurrent.futures import ThreadPoolExecutor
 
 # Comprehensive MAC OUI database for friendly device names (Routers, PCs, Phones, IoT)
@@ -820,6 +834,10 @@ class NetworkTelemetry:
             "total_rtt_ms": h4
         }
 
+    def get_dhcp_name_state(self) -> str:
+        """idle | fetching | ok | error - why router hostnames may be missing."""
+        return getattr(self, "_dhcp_name_state", "idle")
+
     def scan_connected_devices(self, sweep_now: bool = False) -> List[Dict[str, Any]]:
         """
         Scans the local subnet using Windows kernel ARP table AND active SendARP sweep.
@@ -837,6 +855,21 @@ class NetworkTelemetry:
             identities = get_discovery().refresh(budget=2.5)
         except Exception:
             identities = {}
+
+        # Sprint 6: fold in the router's DHCP lease table. Phones randomise their
+        # Wi-Fi MAC and ignore multicast, so this is the only place their real
+        # hostname can come from. The fetch runs on a background thread and is
+        # cached for 5 minutes, so this call never blocks the UI poll.
+        dhcp_state = "idle"
+        try:
+            from core.device_discovery import merge_router_names
+            from core.router_client import get_dhcp_name_map
+            name_map = get_dhcp_name_map(self.gateway_ip, load_config())
+            dhcp_state = name_map.get("state", "idle")
+            identities = merge_router_names(identities, name_map)
+        except Exception:
+            dhcp_state = "error"
+        self._dhcp_name_state = dhcp_state
 
         # Sprint 3 / Feature B: real per-device throughput where it is measurable.
         live_rates: Dict[str, Any] = {}
@@ -1004,6 +1037,9 @@ class NetworkTelemetry:
                 "discovered_model": ident_model,
                 "discovered_service": ident_service,
                 "discovery_source": ident_source,
+                # Sprint 6: True when this name came from the router's DHCP lease
+                # table rather than a multicast protocol.
+                "named_by_router": ident_source == "router_dhcp",
                 "live_rate": self._rate_block(ip_str, live_rates, is_self)
             })
 
