@@ -240,3 +240,57 @@ def clear_outage_logs() -> bool:
     cfg = load_config()
     cfg["isp_outage_log"] = []
     return save_config(cfg)
+
+def get_router_credentials_config() -> Dict[str, Any]:
+    """Returns the stored router entries (password is DPAPI-encrypted, never plain)."""
+    cfg = load_config()
+    return cfg.get("routers", {}) or {}
+
+
+def set_router_credentials(gateway_ip: str, username: str, password: str,
+                           vendor: str = "", scheme: str = "http") -> Dict[str, Any]:
+    """
+    Stores router login details, encrypting the password with DPAPI.
+    Refuses to persist a plaintext password if DPAPI is unavailable.
+    """
+    from core import secrets as _secrets
+
+    if not gateway_ip:
+        return {"ok": False, "error": "no_host", "message": "No gateway IP supplied."}
+
+    encrypted = _secrets.protect(password) if password else ""
+    if password and not encrypted:
+        return {
+            "ok": False,
+            "error": "no_dpapi",
+            "message": "Windows DPAPI is unavailable, so the password was NOT saved. "
+                       "NetGuardian never stores router passwords in plaintext.",
+        }
+
+    cfg = load_config()
+    routers = cfg.get("routers", {}) or {}
+    existing = routers.get(gateway_ip, {})
+    routers[gateway_ip] = {
+        "username": username or existing.get("username", ""),
+        "password_enc": encrypted or existing.get("password_enc", ""),
+        "vendor": vendor or existing.get("vendor", ""),
+        "scheme": scheme or existing.get("scheme", "http"),
+    }
+    cfg["routers"] = routers
+    ok = save_config(cfg)
+    return {"ok": ok, "message": "Router credentials saved securely (DPAPI)." if ok else "Failed to save."}
+
+
+def clear_router_credentials(gateway_ip: str) -> bool:
+    cfg = load_config()
+    routers = cfg.get("routers", {}) or {}
+    if gateway_ip in routers:
+        del routers[gateway_ip]
+        cfg["routers"] = routers
+        return save_config(cfg)
+    return True
+
+
+def has_router_credentials(gateway_ip: str) -> bool:
+    entry = (get_router_credentials_config().get(gateway_ip) or {})
+    return bool(entry.get("username") and entry.get("password_enc"))

@@ -188,27 +188,57 @@ class DeviceBandwidthMeter:
     # ------------------------------------------------------------------ #
     #  Tier 1 hook: router-side statistics (opt-in, needs credentials)
     # ------------------------------------------------------------------ #
-    def sample_router(self) -> Dict[str, Dict[str, Any]]:
+    def sample_router(self, gateway_ip: str = "", cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
         """
-        Placeholder for router-side per-host counters (Phase 3).
+        Tier 1: real router-side per-host counters.
 
-        Returning {} is deliberate and honest: without router admin credentials
-        there is no legitimate way to read another device's byte counters from
-        this PC. When credentials are added, implement per-vendor parsers here
-        and return {"<ip>": {"dl_bps": .., "ul_bps": .., "source": "router",
-        "confidence": "measured"}}.
+        Only returns entries the router actually reported. Routers that expose a
+        client list but no byte counters (most Tenda firmware) contribute nothing
+        here, so those devices keep rendering as 'unavailable' rather than 0.
         """
-        return {}
+        if not gateway_ip:
+            return {}
+        try:
+            from core.router_client import client_for
+            client = client_for(gateway_ip, cfg)
+            if not client.credentials_configured():
+                return {}
+            if client.vendor == "huawei":
+                result = client.get_devices_huawei()
+            elif client.vendor == "tenda":
+                result = client.get_devices_tenda()
+            else:
+                return {}
+            if not result.get("ok") or not result.get("has_counters"):
+                return {}
+
+            out: Dict[str, Dict[str, Any]] = {}
+            for dev in result.get("devices", []):
+                ip = dev.get("ip")
+                if not ip:
+                    continue
+                dl, ul = dev.get("dl_bps"), dev.get("ul_bps")
+                if dl is None and ul is None:
+                    continue
+                out[ip] = {
+                    "dl_bps": dl if dl is not None else None,
+                    "ul_bps": ul if ul is not None else None,
+                    "source": "router",
+                    "confidence": "measured",
+                }
+            return out
+        except Exception:
+            return {}
 
     # ------------------------------------------------------------------ #
     #  Merged view used by the UI
     # ------------------------------------------------------------------ #
-    def sample(self) -> Dict[str, Dict[str, Any]]:
+    def sample(self, gateway_ip: str = "", cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
         """Merges router (measured) over this-PC (estimated) data."""
         merged: Dict[str, Dict[str, Any]] = {}
         for ip, data in self.sample_this_pc().items():
             merged[ip] = dict(data)
-        for ip, data in self.sample_router().items():
+        for ip, data in self.sample_router(gateway_ip, cfg).items():
             merged[ip] = dict(data)  # router data is authoritative
         return merged
 

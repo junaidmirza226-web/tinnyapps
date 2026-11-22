@@ -107,9 +107,22 @@ async function pollRealtimeData() {
     if (data.top_apps) {
       updateTopHogsUI(data.top_apps);
     }
+    maybeRecordHistory();
   } catch (err) {
     console.error("Poll telemetry error:", err);
   }
+}
+
+// Sprint 4: record one history rollup per minute. The backend also buckets by
+// minute, so a double-call can never create duplicate rows.
+let lastHistoryTick = 0;
+function maybeRecordHistory() {
+  const now = Date.now();
+  if (now - lastHistoryTick < 60000) return;
+  lastHistoryTick = now;
+  try {
+    window.pywebview?.api?.record_history_sample?.(window.__ngDeviceCount ?? null);
+  } catch (e) {}
 }
 
 let lastPlanCheck = 0;
@@ -435,6 +448,8 @@ async function loadInitialDevices(sweepNow = false) {
     const devices = await window.pywebview.api.scan_devices(sweepNow);
     const onlineDevices = devices.filter(d => d.is_online !== false);
     badge.innerText = `${onlineDevices.length} Online`;
+    // Expose the live count to history sampling without another IPC call
+    window.__ngDeviceCount = onlineDevices.length;
     container.innerHTML = "";
 
     if (devices.length === 0) {
@@ -621,8 +636,23 @@ window.confirmBlockDevice = async function() {
 
   if (window.pywebview?.api) {
     try {
-      const res = await window.pywebview.api.block_device(mac, ip, name);
-      showFeedback(res.message || `🚫 Device (${mac}) blocked.`);
+      // Sprint 4: try the REAL router block first. It reports honestly and falls
+      // back to the old firewall/clipboard path only when no login is configured.
+      const capability = await window.pywebview.api.get_router_capabilities();
+      const res = await window.pywebview.api.kick_device_router(mac, ip, name);
+
+      if (res.ok) {
+        showFeedback(`✅ ${res.message}`);
+      } else if (res.fell_back) {
+        const fb = await window.pywebview.api.block_device(mac, ip, name);
+        showFeedback(`⚠️ ${res.message} ${fb.message || ""}`);
+      } else {
+        showFeedback(`❌ ${res.message || "Router did not accept the block."}`);
+      }
+
+      if (capability && !capability.credentials_configured) {
+        showRouterSetupHint();
+      }
       loadInitialDevices();
     } catch (err) {
       console.error("Block error:", err);
@@ -630,6 +660,14 @@ window.confirmBlockDevice = async function() {
     }
   }
 };
+
+// Sprint 4: nudge the user to configure router login so Kick becomes real.
+function showRouterSetupHint() {
+  const box = document.getElementById("action-feedback");
+  if (box) setTimeout(() => {
+    showFeedback("💡 Tip: add your router login in Settings to make 🚫 Kick actually disconnect devices.");
+  }, 3200);
+}
 
 window.unblockDevice = async function(mac) {
   showFeedback(`Unblocking device (${mac})...`);

@@ -429,6 +429,160 @@ class NetGuardianBridge:
             "message": f"Successfully tagged {name} ({model})."
         }
 
+    # ------------------------------------------------------------------ #
+    #  Sprint 4: router credentials, real blocking, capability reporting
+    # ------------------------------------------------------------------ #
+    def get_router_capabilities(self) -> Dict[str, Any]:
+        """
+        Tells the UI exactly what router control can do right now, so it never
+        promises a Kick it cannot perform.
+        """
+        from core.config import has_router_credentials, get_router_credentials_config
+        from core.router_client import ADAPTER_STATUS
+
+        gw = self.telemetry.gateway_ip or ""
+        configured = has_router_credentials(gw)
+        entry = (get_router_credentials_config().get(gw) or {})
+        vendor = (entry.get("vendor") or ("huawei" if gw.endswith(".100.1") else "")).lower()
+        adapter = ADAPTER_STATUS.get(vendor, {})
+
+        return {
+            "gateway_ip": gw,
+            "credentials_configured": configured,
+            "username": entry.get("username", ""),
+            "vendor": vendor or "unknown",
+            "adapter_label": adapter.get("label", "Unknown router"),
+            "can_block": bool(configured and adapter.get("block")),
+            "per_device_counters": bool(configured and adapter.get("per_device_counters")),
+            "note": adapter.get("note", ""),
+            "adapters": ADAPTER_STATUS,
+        }
+
+    def save_router_credentials(self, username: str, password: str,
+                                vendor: str = "", scheme: str = "http") -> Dict[str, Any]:
+        """Stores router login in DPAPI. The password never lands in plaintext."""
+        from core.config import set_router_credentials
+        gw = self.telemetry.gateway_ip or ""
+        if not gw:
+            return {"ok": False, "error": "no_gateway", "message": "No gateway detected."}
+        return set_router_credentials(gw, username, password, vendor, scheme)
+
+    def clear_router_credentials(self) -> Dict[str, Any]:
+        from core.config import clear_router_credentials
+        gw = self.telemetry.gateway_ip or ""
+        ok = clear_router_credentials(gw)
+        return {"ok": ok, "message": "Router credentials removed." if ok else "Failed to remove."}
+
+    def test_router_login(self) -> Dict[str, Any]:
+        """Actually logs in and reports the truth. Never claims success it didn't get."""
+        from core.config import load_config
+        from core.router_client import client_for
+        gw = self.telemetry.gateway_ip or ""
+        client = client_for(gw, load_config())
+        if not client.credentials_configured():
+            return {"ok": False, "error": "no_credentials",
+                    "message": "No router credentials saved yet."}
+        if client.vendor == "huawei":
+            return client.login_huawei()
+        return {"ok": False, "error": "unsupported_vendor",
+                "message": f"Login test is not implemented for '{client.vendor}'."}
+
+    def get_router_device_counters(self) -> Dict[str, Any]:
+        """Returns real router-reported counters, or a clear unsupported status."""
+        from core.config import load_config
+        from core.router_client import client_for
+        gw = self.telemetry.gateway_ip or ""
+        client = client_for(gw, load_config())
+        if not client.credentials_configured():
+            return {"ok": False, "error": "no_credentials",
+                    "message": "Router login required for per-device counters.",
+                    "devices": [], "has_counters": False}
+        if client.vendor == "huawei":
+            return client.get_devices_huawei()
+        if client.vendor == "tenda":
+            return client.get_devices_tenda()
+        return {"ok": False, "error": "unsupported_vendor",
+                "message": f"No adapter for vendor '{client.vendor}'.", "devices": [],
+                "has_counters": False}
+
+    def kick_device_router(self, mac: str, ip: str = "", name: str = "") -> Dict[str, Any]:
+        """
+        Real block attempt via the router. Reports exactly what happened:
+          * no credentials  -> explains and opens the MAC filter page instead
+          * router accepted -> records it locally and says 'acknowledged'
+          * router refused  -> returns the failure, does NOT mark it blocked
+        """
+        from core.config import load_config, block_device_entry
+        from core.router_client import client_for
+
+        gw = self.telemetry.gateway_ip or ""
+        client = client_for(gw, load_config())
+
+        if not client.credentials_configured():
+            return {
+                "ok": False,
+                "error": "no_credentials",
+                "fell_back": True,
+                "message": "Router login not configured. Copying the MAC and opening the "
+                           "router filter page instead — the device is NOT blocked yet.",
+            }
+
+        result = client.block_device(mac)
+        if result.get("ok"):
+            block_device_entry(mac, ip, name)
+            return {
+                "ok": True,
+                "verified": False,
+                "message": f"Router accepted the MAC-filter rule for {name or mac}. "
+                           f"The device should drop off within a few seconds.",
+                "result": result,
+            }
+        return {
+            "ok": False,
+            "error": result.get("error", "router_rejected"),
+            "message": result.get("message", "Router did not accept the block."),
+            "result": result,
+        }
+
+    # ------------------------------------------------------------------ #
+    #  Sprint 4: 24-hour history
+    # ------------------------------------------------------------------ #
+    def get_history_samples(self, hours: int = 24) -> List[Dict[str, Any]]:
+        from core.history import get_history_samples
+        try:
+            return get_history_samples(int(hours))
+        except Exception:
+            return []
+
+    def get_history_summary(self, hours: int = 24) -> Dict[str, Any]:
+        from core.history import get_history
+        try:
+            return get_history().get_summary(int(hours))
+        except Exception:
+            return {"hours": hours, "count": 0, "metrics": {}, "sparkline": {}}
+
+    def record_history_sample(self, device_count: Optional[int] = None) -> Dict[str, Any]:
+        """Called by the UI poll; stores one rollup row per minute."""
+        from core.history import get_history
+        try:
+            if device_count is not None:
+                self._last_device_count = int(device_count)
+            stages = self.telemetry.get_relay_stages()
+            bw = self.telemetry._format_bandwidth_state()
+            ok = get_history().record_sample(
+                hop1=stages["hop1"]["ms"],
+                hop2=stages["hop2"]["ms"],
+                hop3=stages["hop3"]["ms"],
+                hop4=stages["hop4"]["ms"],
+                download_bps=bw.get("download_bps"),
+                upload_bps=bw.get("upload_bps"),
+                device_count=getattr(self, "_last_device_count", None),
+                loaded_latency_ms=getattr(self, "_last_loaded_latency", None),
+            )
+            return {"ok": ok}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def check_for_updates(self) -> Dict[str, Any]:
         """Checks if an in-app update is available."""
         return self.updater.check_for_updates()
