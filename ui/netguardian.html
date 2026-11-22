@@ -18,7 +18,7 @@
             <span class="live-pill">
               <span class="dot-pulse"></span> LIVE TELEMETRY
             </span>
-            <span class="badge badge-green" id="badge-router-status" style="margin-left: 6px; font-size: 10px; cursor: pointer;" onclick="handleOpenRouter()" title="Click to open Router Console">
+            <span class="badge badge-green" id="badge-router-status" style="margin-left: 6px; font-size: 10px; cursor: pointer;" onclick="handleRouterBadgeClick()" title="Click to sign in to your router">
               <span class="dot dot-green"></span> ROUTER LINKED
             </span>
           </div>
@@ -27,6 +27,9 @@
       </div>
 
       <div class="top-actions">
+        <button class="btn-ghost" id="btn-router-login" onclick="openRouterLoginModal()" title="Sign in to your router so phone names and Block buttons actually work">
+          🔑 Router Login
+        </button>
         <button class="btn-ghost" id="btn-check-update" onclick="handleCheckUpdates(true)" title="Check for in-app updates" style="font-size: 11px; padding: 4px 8px; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; color: #94a3b8; display: flex; align-items: center; gap: 4px; cursor: pointer;">
           <span id="update-indicator-dot" class="dot dot-green" style="display:inline-block;"></span>
           <span id="update-status-text">v2.0.0</span>
@@ -310,6 +313,65 @@
       </div>
 
       <!-- Device Tag Modal Dialog -->
+      <!-- Sprint 7: Router Credentials Modal -->
+      <div id="router-login-modal" class="modal-overlay hidden">
+        <div class="modal-card" style="max-width: 460px;">
+          <div class="modal-header">
+            <h3>🔑 Router Login</h3>
+            <button onclick="closeRouterLoginModal()" class="btn-ghost">✕</button>
+          </div>
+          <div class="modal-body">
+            <p class="router-login-intro">
+              Your router knows every device's real name. Signing in lets NetGuardian show
+              phone names like <b>realme-GT-6</b> and makes the 🚫 Block button actually work.
+            </p>
+            <p class="router-login-privacy">
+              🔒 The password is encrypted with Windows DPAPI and never stored as plain text.
+            </p>
+
+            <div class="input-group">
+              <label for="rl-ip">Router IP address:</label>
+              <input type="text" id="rl-ip" class="modal-input selectable"
+                     placeholder="192.168.100.1" autocomplete="off" />
+              <span class="input-hint" id="rl-ip-hint">Detected gateway is pre-filled.</span>
+            </div>
+
+            <div class="input-group">
+              <label for="rl-username">Username:</label>
+              <input type="text" id="rl-username" class="modal-input selectable"
+                     value="admin" placeholder="admin" autocomplete="username" />
+              <span class="input-hint">Usually <b>admin</b> on Huawei and Tenda.</span>
+            </div>
+
+            <div class="input-group">
+              <label for="rl-password">Password:</label>
+              <input type="password" id="rl-password" class="modal-input"
+                     placeholder="Your router admin password" autocomplete="current-password" />
+              <span class="input-hint">Printed on the sticker under the router if you never changed it.</span>
+            </div>
+
+            <div class="input-group">
+              <label for="rl-vendor">Router brand:</label>
+              <select id="rl-vendor" class="modal-input">
+                <option value="">Auto-detect (recommended)</option>
+                <option value="huawei">Huawei (HS8145 / HG8145)</option>
+                <option value="tenda">Tenda (Nova / AC)</option>
+              </select>
+            </div>
+
+            <div id="rl-status" class="router-login-status hidden"></div>
+          </div>
+          <div class="modal-footer" style="display:flex; justify-content:space-between; align-items:center;">
+            <button onclick="handleClearRouterLogin()" class="btn-ghost" id="btn-rl-forget"
+                    title="Forget the saved router login">Forget</button>
+            <div style="display:flex; gap:8px;">
+              <button onclick="closeRouterLoginModal()" class="btn-secondary">Cancel</button>
+              <button onclick="handleSaveRouterLogin()" class="btn-boost" id="btn-rl-save">💾 Save &amp; Test</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div id="tag-modal" class="modal-overlay hidden">
         <div class="modal-card">
           <div class="modal-header">

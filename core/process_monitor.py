@@ -260,8 +260,18 @@ class ProcessMonitor:
                 "is_potential_hog": a.get("is_potential_hog", False)
             })
 
-        # Sort: Paused first, then highest total bandwidth, then connection count
-        results.sort(key=lambda x: (x["is_paused"], x["download_bps"] + x["upload_bps"], x["connections"]), reverse=True)
+        # Sort by what the user asked to see: the biggest bandwidth consumers.
+        # Paused apps move to the BOTTOM regardless of their connection count -
+        # they are pinned at 0 KB/s, so ranking them first (the previous
+        # behaviour) put a throttled app above Chrome mid-download.
+        results.sort(
+            key=lambda x: (
+                0 if x["is_paused"] else 1,                      # active first
+                x["download_bps"] + x["upload_bps"],             # then busiest
+                x["connections"],
+            ),
+            reverse=True,
+        )
         return results[:limit]
 
     @staticmethod

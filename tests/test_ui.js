@@ -28,15 +28,44 @@ function grab(name) {
   return js.slice(start, end);
 }
 
+// A deliberately small DOM stub. `innerHTML` accumulates appended rows so the
+// suite can count what would actually be rendered, and classList mirrors the
+// real API for the three methods the UI uses.
+function makeEl(id) {
+  const el = {
+    id, innerText: "", className: "", disabled: false, value: "",
+    children: [],
+    // Assigning innerHTML replaces the subtree, exactly as the real DOM does.
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = v; if (v === "") this.children = []; },
+    _classes: new Set(),
+    classList: {
+      add(c) { el._classes.add(c); },
+      remove(c) { el._classes.delete(c); },
+      toggle(c, force) {
+        const on = force === undefined ? !el._classes.has(c) : !!force;
+        if (on) el._classes.add(c); else el._classes.delete(c);
+        return on;
+      },
+      contains(c) { return el._classes.has(c); },
+    },
+    appendChild(child) {
+      el.children.push(child);
+      el.innerHTML += child.innerHTML || "";
+      return child;
+    },
+  };
+  return el;
+}
+
 const elements = {};
 global.document = {
   getElementById(id) {
-    if (!elements[id]) {
-      elements[id] = { id, innerHTML: "", innerText: "", className: "",
-                       disabled: false, value: "", classList: { add() {}, remove() {} } };
-    }
+    if (!elements[id]) elements[id] = makeEl(id);
     return elements[id];
   },
+  createElement() { return makeEl("generated"); },
 };
 global.window = {};
 
@@ -142,6 +171,87 @@ console.log("\n=== KICK FLOW CONTRACT ===\n");
 t(js.includes("get_router_capabilities"), "kick flow checks router capability");
 t(js.includes("kick_device_router"), "kick flow calls the real router endpoint");
 t(js.includes("fell_back"), "kick flow keeps the honest fallback path");
+
+// ===================================================================
+// Sprint 7: Simple Mode app limiting + router login modal
+// ===================================================================
+console.log("\n=== SIMPLE MODE APP LIMIT ===\n");
+
+const apps9 = Array.from({ length: 9 }, (_, i) => ({
+  name: `App${i + 1}`, icon: "📦", pid: 100 + i, pids: [100 + i],
+  connections: 3, download_bps: 1000 * (9 - i), upload_bps: 0,
+  download_formatted: "1.0 KB/s", upload_formatted: "0 B/s", is_paused: false,
+}));
+
+eval([
+  "const SIMPLE_MODE_APP_LIMIT = 3;",   // must mirror the shipped constant
+  grab("selectAppsForMode"),
+  grab("updateTopHogsUI"),
+].join("\n"));
+
+t(/const SIMPLE_MODE_APP_LIMIT = 3;/.test(js),
+  "shipped limit constant is 3 (matches this test)");
+t(selectAppsForMode(apps9, false).length === 3, "Simple Mode shows exactly 3 apps");
+t(selectAppsForMode(apps9, true).length === 9, "Advanced Mode shows all 9 apps");
+t(selectAppsForMode(apps9, false)[0].name === "App1",
+  "top app is the busiest (backend already sorted)");
+t(selectAppsForMode(null, false).length === 0, "null app list is safe");
+t(selectAppsForMode([], true).length === 0, "empty list is safe");
+t(selectAppsForMode([apps9[0], apps9[1]], false).length === 2,
+  "fewer than 3 apps -> shows what exists");
+
+// render in simple mode
+isAdvancedMode = false;
+document.getElementById("hogs-container").innerHTML = "";
+updateTopHogsUI(apps9);
+const rows = document.getElementById("hogs-container").children;
+const html = document.getElementById("hogs-container").innerHTML;
+t(rows.length === 4, "simple mode renders 3 app rows + 1 note", rows.length + " children");
+t(html.includes("btn-stop-app"), "rows are the real actionable ones");
+const note = rows[rows.length - 1];
+t(note.innerText.includes("see all 9"), "discloses that rows are held back",
+  note.innerText);
+t(note.className === "hogs-simple-note", "note uses its own style");
+t(elements["hogs-count-badge"].innerText.includes("Top 3 of 9"), "badge says Top 3 of 9",
+  elements["hogs-count-badge"].innerText);
+
+// render in advanced mode
+isAdvancedMode = true;
+document.getElementById("hogs-container").innerHTML = "";
+updateTopHogsUI(apps9);
+const htmlAdv = document.getElementById("hogs-container").innerHTML;
+const rowsAdv = document.getElementById("hogs-container").children;
+t(rowsAdv.length === 9, "advanced mode renders all 9 rows", rowsAdv.length + " children");
+t((htmlAdv.match(/btn-stop-app/g) || []).length === 9, "every row has a Stop button");
+t(!htmlAdv.includes("hogs-simple-note"), "no 'held back' note in advanced mode");
+t(elements["hogs-count-badge"].innerText.includes("9 Monitored"), "badge says 9 Monitored");
+
+// empty state must not claim anything
+isAdvancedMode = false;
+updateTopHogsUI([]);
+t(document.getElementById("hogs-container").innerHTML.includes("No background apps"),
+  "empty list -> honest empty state");
+
+// ===================================================================
+console.log("\n=== ROUTER LOGIN MODAL ===\n");
+t(js.includes("save_router_credentials"), "modal saves credentials via the bridge");
+t(js.includes("test_router_login"), "saves then TESTS the login");
+t(js.includes("get_dhcp_client_names(true)"), "forces a DHCP refresh after login");
+t(js.includes("openRouterLoginModal"), "modal opener exists");
+t(js.includes("handleClearRouterLogin"), "user can forget the saved login");
+t(js.includes("handleRouterBadgeClick"), "header badge routes to the login form");
+
+// the success path must require a real login result, not just a save
+const saveFn = js.slice(js.indexOf("window.handleSaveRouterLogin"));
+const body = saveFn.slice(0, saveFn.indexOf("window.handleClearRouterLogin"));
+t(body.includes("if (!test.ok)"), "a failed login test is NOT reported as success");
+t(body.includes("Saved, but the login failed"), "failure message is explicit");
+t(body.indexOf("test_router_login") < body.indexOf("get_dhcp_client_names"),
+  "login is tested before reading names");
+t(body.includes("finally"), "button re-enabled even when it throws");
+
+// password must never be pre-filled from storage
+t(!js.includes("passEl.value = cap.password"), "password is never pre-filled from storage");
 
 console.log("\n" + (ok ? "ALL UI CHECKS PASSED" : "SOME CHECKS FAILED"));
 process.exit(ok ? 0 : 1);

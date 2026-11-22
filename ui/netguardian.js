@@ -53,6 +53,9 @@ function initNetGuardian() {
   setInterval(() => loadInitialDevices(false), 20000);
   setTimeout(() => handleCheckUpdates(false), 2500);
 
+  // Sprint 7: reflecting real router-login state on the header button
+  refreshRouterLoginButtonState();
+
   // Sprint 6: router DHCP naming status (where phone names come from)
   refreshDhcpNameStatus();
   setTimeout(() => refreshDhcpNameStatus(), 6000);   // DHCP fetch is async
@@ -115,6 +118,7 @@ async function pollRealtimeData() {
     updateTrafficWarningUI(data.traffic_alert);
     updateHeroVerdictUI(data.relay_stages, data.bandwidth, data.wifi);
     if (data.top_apps) {
+      window.__ngLastApps = data.top_apps;
       updateTopHogsUI(data.top_apps);
     }
     maybeRecordHistory();
@@ -391,21 +395,42 @@ function updateTrafficWarningUI(alertData) {
   }
 }
 
+// Progressive UI mode. Declared here (not further down) because the apps
+// renderer below reads it on every poll.
+let isAdvancedMode = false;
+
+// Sprint 7: Simple Mode shows the 3 biggest consumers; Advanced shows them all.
+// The backend already sorts by real bandwidth, so slicing is honest.
+const SIMPLE_MODE_APP_LIMIT = 3;
+
+function selectAppsForMode(apps, advanced) {
+  if (!apps) return [];
+  return advanced ? apps : apps.slice(0, SIMPLE_MODE_APP_LIMIT);
+}
+
 function updateTopHogsUI(apps) {
   const container = document.getElementById("hogs-container");
   const countBadge = document.getElementById("hogs-count-badge");
   if (!container) return;
 
-  if (!apps || apps.length === 0) {
+  const total = apps ? apps.length : 0;
+  const visible = selectAppsForMode(apps, isAdvancedMode);
+
+  if (total === 0) {
     container.innerHTML = `<div class="loading-state">No background apps heavily consuming network.</div>`;
     if (countBadge) countBadge.innerText = "0 Active";
     return;
   }
 
-  if (countBadge) countBadge.innerText = `${apps.length} Monitored`;
+  if (countBadge) {
+    countBadge.innerText = isAdvancedMode
+      ? `${total} Monitored`
+      : `Top ${visible.length} of ${total}`;
+  }
   container.innerHTML = "";
+  container.classList.toggle("simple-mode", !isAdvancedMode);
 
-  apps.forEach(app => {
+  visible.forEach(app => {
     const row = document.createElement("div");
     row.className = "hog-row";
 
@@ -440,6 +465,15 @@ function updateTopHogsUI(apps) {
     `;
     container.appendChild(row);
   });
+
+  // Sprint 7: tell the user explicitly when rows are being held back
+  if (!isAdvancedMode && total > visible.length) {
+    const note = document.createElement("div");
+    note.className = "hogs-simple-note";
+    note.innerText = `Showing the ${visible.length} busiest apps. ` +
+                     `Turn on ⚙️ Advanced to see all ${total}.`;
+    container.appendChild(note);
+  }
 }
 
 async function loadInitialDevices(sweepNow = false) {
@@ -681,6 +715,20 @@ window.closeBlockModal = function() {
   document.getElementById("block-modal")?.classList.add("hidden");
 };
 
+// Sprint 7: the ROUTER LINKED badge should take a new user to the login form,
+// not to a console that cannot do anything without a password.
+window.handleRouterBadgeClick = async function() {
+  if (!window.pywebview?.api?.get_router_capabilities) { handleOpenRouter(); return; }
+  try {
+    const cap = await window.pywebview.api.get_router_capabilities();
+    if (!cap.credentials_configured) {
+      openRouterLoginModal();
+      return;
+    }
+  } catch (e) { /* fall through to the console */ }
+  handleOpenRouter();
+};
+
 window.confirmBlockDevice = async function() {
   const ip = document.getElementById("block-device-ip").value;
   const mac = document.getElementById("block-device-mac").value;
@@ -718,6 +766,7 @@ window.confirmBlockDevice = async function() {
       }
       loadInitialDevices();
       refreshDhcpNameStatus();
+      refreshRouterLoginButtonState();
     } catch (err) {
       console.error("Block error:", err);
       showFeedback("Error blocking device.");
@@ -1040,7 +1089,8 @@ window.handleApplyUpdate = async function() {
 
 
 // Progressive 3-Tier UI Toggle (Everyday Simple <-> Advanced Technical)
-let isAdvancedMode = false;
+// NOTE: `isAdvancedMode` is declared near the top of this file because the
+// bandwidth-hogs renderer above reads it.
 
 function applyAdvancedMode() {
   const sec = document.getElementById("advanced-tech-section");
@@ -1066,6 +1116,11 @@ function applyAdvancedMode() {
 window.toggleAdvancedMode = function() {
   isAdvancedMode = !isAdvancedMode;
   applyAdvancedMode();
+  // Sprint 7: the apps card changes length between modes, so redraw it now
+  // instead of waiting up to a second for the next poll.
+  if (Array.isArray(window.__ngLastApps)) {
+    updateTopHogsUI(window.__ngLastApps);
+  }
   if (isAdvancedMode) {
     showFeedback("Technical diagnostics & power tools unlocked.");
   } else {
@@ -1315,4 +1370,157 @@ async function handleExportIspReport() {
   } finally {
     if (btn) { btn.disabled = false; btn.innerText = "📄 ISP Report"; }
   }
+}
+
+/* ============================================================
+   Sprint 7 — Router credentials modal
+   Chain: save (DPAPI) -> test login -> refresh DHCP names -> reload devices
+   ============================================================ */
+
+function setRouterLoginStatus(message, tone) {
+  const box = document.getElementById("rl-status");
+  if (!box) return;
+  box.className = `router-login-status ${tone || ""}`.trim();
+  box.innerText = message;
+}
+
+window.openRouterLoginModal = async function() {
+  const modal = document.getElementById("router-login-modal");
+  if (!modal) return;
+
+  // Pre-fill from what the app actually knows, never from a guess.
+  const ipEl = document.getElementById("rl-ip");
+  const userEl = document.getElementById("rl-username");
+  const vendorEl = document.getElementById("rl-vendor");
+  const hintEl = document.getElementById("rl-ip-hint");
+  const passEl = document.getElementById("rl-password");
+
+  if (passEl) passEl.value = "";
+
+  try {
+    if (window.pywebview?.api?.get_router_capabilities) {
+      const cap = await window.pywebview.api.get_router_capabilities();
+      if (ipEl && cap.gateway_ip) ipEl.value = cap.gateway_ip;
+      if (hintEl) {
+        hintEl.innerText = cap.gateway_ip
+          ? `Detected gateway: ${cap.gateway_ip}`
+          : "No gateway detected — check your Wi-Fi connection.";
+      }
+      if (userEl && cap.username) userEl.value = cap.username;
+      if (vendorEl && cap.vendor && cap.vendor !== "unknown") vendorEl.value = cap.vendor;
+
+      if (cap.credentials_configured) {
+        setRouterLoginStatus(
+          `Already signed in as "${cap.username}" (${cap.adapter_label}). ` +
+          `Re-enter the password to change it.`, "ok");
+        if (passEl) passEl.placeholder = "Password saved — leave blank to keep it";
+      } else {
+        setRouterLoginStatus(
+          "Not signed in yet. Block buttons will fall back to copying the MAC address.", "warn");
+      }
+    }
+  } catch (e) {
+    if (hintEl) hintEl.innerText = "Could not read gateway details.";
+  }
+
+  modal.classList.remove("hidden");
+};
+
+window.closeRouterLoginModal = function() {
+  document.getElementById("router-login-modal")?.classList.add("hidden");
+};
+
+// The whole point of this modal: save, prove it works, then make the device
+// list show real names immediately.
+window.handleSaveRouterLogin = async function() {
+  if (!window.pywebview?.api) return;
+
+  const ip = (document.getElementById("rl-ip")?.value || "").trim();
+  const username = (document.getElementById("rl-username")?.value || "").trim();
+  const password = document.getElementById("rl-password")?.value || "";
+  const vendor = document.getElementById("rl-vendor")?.value || "";
+  const saveBtn = document.getElementById("btn-rl-save");
+
+  if (!ip) { setRouterLoginStatus("Enter your router's IP address.", "bad"); return; }
+  if (!username) { setRouterLoginStatus("Enter the router username (usually admin).", "bad"); return; }
+  if (!password) { setRouterLoginStatus("Enter the router password to sign in.", "bad"); return; }
+
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.innerText = "⏳ Saving…"; }
+
+  try {
+    const saved = await window.pywebview.api.save_router_credentials(username, password, vendor);
+    if (!saved.ok) {
+      setRouterLoginStatus(saved.message || "Could not save the credentials.", "bad");
+      return;
+    }
+
+    setRouterLoginStatus("Password saved securely. Testing the login…", "");
+    const test = await window.pywebview.api.test_router_login();
+
+    if (!test.ok) {
+      // Saved but not working: say exactly that. Do not claim success.
+      setRouterLoginStatus(
+        `Saved, but the login failed: ${test.message || test.error}. ` +
+        `Check the password, or pick the right brand above.`, "bad");
+      return;
+    }
+
+    setRouterLoginStatus("Login successful. Reading device names from your router…", "ok");
+    const names = await window.pywebview.api.get_dhcp_client_names(true);
+
+    if (names && names.count > 0) {
+      setRouterLoginStatus(
+        `✅ Connected. Your router named ${names.named} of ${names.count} device(s). ` +
+        `Closing this window and refreshing the list…`, "ok");
+    } else {
+      setRouterLoginStatus(
+        `✅ Login works, but the router returned no device names ` +
+        `(${names?.error || "empty table"}). Block buttons will still work.`, "warn");
+    }
+
+    // Make it visible right away instead of waiting for the next poll
+    await loadInitialDevices();
+    refreshDhcpNameStatus();
+    updateRouterLoginButton(true);
+
+    setTimeout(() => closeRouterLoginModal(), 1600);
+  } catch (err) {
+    setRouterLoginStatus("Something went wrong while saving. Nothing was changed.", "bad");
+    console.error("Router login error:", err);
+  } finally {
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.innerText = "💾 Save & Test"; }
+  }
+};
+
+window.handleClearRouterLogin = async function() {
+  if (!window.pywebview?.api) return;
+  try {
+    const res = await window.pywebview.api.clear_router_credentials();
+    setRouterLoginStatus(res.message || "Saved login removed.", res.ok ? "warn" : "bad");
+    const passEl = document.getElementById("rl-password");
+    if (passEl) { passEl.value = ""; passEl.placeholder = "Your router admin password"; }
+    updateRouterLoginButton(false);
+    refreshDhcpNameStatus();
+  } catch (e) {
+    setRouterLoginStatus("Could not remove the saved login.", "bad");
+  }
+};
+
+// Reflects the real state on the header button so it is never misleading.
+function updateRouterLoginButton(configured) {
+  const btn = document.getElementById("btn-router-login");
+  if (!btn) return;
+  btn.classList.toggle("linked", !!configured);
+  btn.innerText = configured ? "🔑 Router Linked" : "🔑 Router Login";
+  btn.title = configured
+    ? "Signed in to your router. Click to change the password."
+    : "Sign in to your router so phone names and Block buttons actually work";
+}
+
+async function refreshRouterLoginButtonState() {
+  if (!window.pywebview?.api?.get_router_capabilities) return;
+  try {
+    const cap = await window.pywebview.api.get_router_capabilities();
+    updateRouterLoginButton(cap.credentials_configured);
+  } catch (e) { /* leave the default label */ }
 }

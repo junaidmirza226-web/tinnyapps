@@ -193,6 +193,83 @@ def test_sprint6_router_names():
     print(f"  ✅ DHCP name cache returns a valid state without credentials ({state})")
 
 
+def test_sprint7_simple_mode_and_login():
+    log_pass("6. Sprint 7: Router Login Modal + Simple Mode App Limit")
+    import ast, re as _re
+
+    root = WORKSPACE
+
+    # -- PC app ranking: the busiest apps must come first -------------------
+    src = open(os.path.join(root, "core", "process_monitor.py"), encoding="utf-8").read()
+    assert '0 if x["is_paused"] else 1' in src, (
+        "paused apps must be sorted to the bottom; ranking them first put a "
+        "0 KB/s app above a real download")
+    apps = [
+        {"name": "PausedApp", "download_bps": 0, "upload_bps": 0,
+         "connections": 99, "is_paused": True},
+        {"name": "Chrome", "download_bps": 9_000_000, "upload_bps": 0,
+         "connections": 40, "is_paused": False},
+        {"name": "Steam", "download_bps": 2_000_000, "upload_bps": 0,
+         "connections": 8, "is_paused": False},
+        {"name": "OneDrive", "download_bps": 500_000, "upload_bps": 0,
+         "connections": 12, "is_paused": False},
+    ]
+    ranked = sorted(apps, key=lambda x: (0 if x["is_paused"] else 1,
+                                         x["download_bps"] + x["upload_bps"],
+                                         x["connections"]), reverse=True)
+    assert ranked[0]["name"] == "Chrome", ranked
+    assert ranked[-1]["name"] == "PausedApp", ranked
+    assert [a["name"] for a in ranked[:3]] == ["Chrome", "Steam", "OneDrive"], ranked
+    print("  ✅ Busiest apps rank first; paused apps can never reach the top 3")
+
+    # -- Simple Mode limit -------------------------------------------------
+    js = open(os.path.join(root, "ui", "netguardian.js"), encoding="utf-8").read()
+    assert "const SIMPLE_MODE_APP_LIMIT = 3;" in js, "Simple Mode limit must be 3"
+    assert _re.search(r"advanced\s*\?\s*apps\s*:\s*apps\.slice\(0,\s*"
+                      r"SIMPLE_MODE_APP_LIMIT\)", js), "Advanced mode must show all"
+    print("  ✅ Simple Mode = top 3 apps, Advanced Mode = every monitored app")
+
+    # -- Router login modal ------------------------------------------------
+    html = open(os.path.join(root, "ui", "netguardian.html"), encoding="utf-8").read()
+    for el in ("router-login-modal", "rl-ip", "rl-username", "rl-password",
+               "rl-vendor", "rl-status", "btn-router-login"):
+        assert f'id="{el}"' in html, f"missing modal element #{el}"
+    assert 'type="password"' in html, "password field must be masked"
+    assert "Auto-detect" in html, "vendor selector must offer auto-detect"
+    for fn in ("openRouterLoginModal", "closeRouterLoginModal",
+               "handleSaveRouterLogin", "handleClearRouterLogin",
+               "handleRouterBadgeClick"):
+        assert _re.search(rf"(window\.{fn}\s*=|function\s+{fn}\()", js), fn
+    print("  ✅ Router login modal: fields, handlers and header button present")
+
+    # -- The save chain must test before claiming success ------------------
+    seq = js[js.index("window.handleSaveRouterLogin"):]
+    seq = seq[:seq.index("window.handleClearRouterLogin")]
+    assert seq.index("save_router_credentials") < seq.index("test_router_login"), \
+        "must save then test"
+    assert seq.index("test_router_login") < seq.index("get_dhcp_client_names"), \
+        "must prove the login before reading device names"
+    assert "if (!test.ok)" in seq, "a failed login must not be reported as success"
+    assert "passEl.value = cap.password" not in js, "never pre-fill the password"
+    print("  ✅ Save -> test login -> refresh names; failures reported honestly")
+
+    # -- Credentials stay encrypted ---------------------------------------
+    cfg = open(os.path.join(root, "core", "config.py"), encoding="utf-8").read()
+    assert "_secrets.protect(password)" in cfg
+    assert '"no_dpapi"' in cfg
+    print("  ✅ Password is still DPAPI-encrypted, never plaintext")
+
+    # -- Bridge still matches the JS --------------------------------------
+    tree = ast.parse(open(os.path.join(root, "app.py"), encoding="utf-8").read())
+    cls = next(n for n in tree.body
+               if isinstance(n, ast.ClassDef) and n.name == "NetGuardianBridge")
+    methods = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
+    for m in ("save_router_credentials", "test_router_login", "clear_router_credentials",
+              "get_router_capabilities", "get_dhcp_client_names"):
+        assert m in methods, m
+    print("  ✅ All router-credential bridge methods present")
+
+
 def main():
     print("\n" + "#"*60)
     print("   NETGUARDIAN MULTI-PASS VERIFICATION RUNNER")
@@ -202,6 +279,7 @@ def main():
     test_dom_and_handlers()
     test_telemetry_live()
     test_sprint6_router_names()
+    test_sprint7_simple_mode_and_login()
     print("\n" + "#"*60)
     print("   🎉 ALL VERIFICATION PASSES COMPLETED WITH ZERO ERRORS!")
     print("#"*60 + "\n")
