@@ -574,7 +574,13 @@ class NetworkTelemetry:
             h3 = self.hop3_ms
             h4 = self.hop4_ms
 
-        # Truthful diagnosis: Never claim all stages fast if gateway or internet is dead
+        # --- Single source of truth for hop severity thresholds (must match the UI) ---
+        H1_WARN, H2_WARN, H3_WARN, H4_WARN = 40.0, 30.0, 120.0, 150.0
+
+        # Hop 2 is only a real stage when not bypassed (single router / mobile hotspot)
+        h2_active = (h2 is not None) and (h2_status != "bypassed")
+
+        # Truthful diagnosis: Never claim all stages fast if ANY stage is lagging or dead
         if h1 is None and h4 is None:
             diagnosis = "🔴 Disconnected: Unable to reach your local router gateway or the internet."
             overall_status = "error"
@@ -584,23 +590,46 @@ class NetworkTelemetry:
         elif h4 is None:
             diagnosis = f"🔴 ISP Line Down: Gateway ({self.gateway_ip}) reachable ({h1} ms), but internet is unreachable."
             overall_status = "error"
-        elif h1 > 40:
+        elif h1 > H1_WARN:
             diagnosis = f"🟡 Local Wi-Fi Bottleneck: Hop 1 is lagging at {h1} ms! Move closer to router or pause streams."
             overall_status = "warning"
-        elif h4 > 150:
+        elif h2_active and h2 > H2_WARN:
+            diagnosis = f"🟡 Home Bridge Latency: Your sub-router/bridge is lagging at {h2} ms. Check the cable or Wi-Fi link between routers."
+            overall_status = "warning"
+        elif h3 is not None and h3 > H3_WARN:
+            diagnosis = f"🔴 Upstream ISP Peering Congestion: Your home Wi-Fi ({h1} ms) and internet ({h4} ms) are fine, but the ISP peering node is lagging at {h3} ms. This is outside your home network — report it to your ISP."
+            overall_status = "error"
+        elif h4 > H4_WARN:
             diagnosis = f"🔴 ISP Congestion: Local connection is fast ({h1} ms), but upstream ISP latency is high ({h4} ms)."
             overall_status = "warning"
         else:
             diagnosis = "🟢 All Stages Fast: Local connection, router bridge, and ISP lines are clean."
             overall_status = "healthy"
 
+        # Name the single worst lagging stage so the UI never contradicts itself
+        if overall_status == "healthy":
+            lag_stage = ""
+        elif h1 is None and h4 is None:
+            lag_stage = "hop1"
+        elif h1 is None or h1 > H1_WARN:
+            lag_stage = "hop1"
+        elif h2_active and h2 > H2_WARN:
+            lag_stage = "hop2"
+        elif h3 is not None and h3 > H3_WARN:
+            lag_stage = "hop3"
+        elif h4 is None or h4 > H4_WARN:
+            lag_stage = "hop4"
+        else:
+            lag_stage = ""
+
         return {
-            "hop1": {"name": "Laptop ➔ Router", "target": self.gateway_ip, "ms": h1, "status": "ok" if (h1 and h1 < 25) else "lag"},
-            "hop2": {"name": "Router ➔ Bridge", "target": h2_target, "ms": h2, "status": h2_status},
-            "hop3": {"name": "ONT ➔ ISP Node", "target": "Regional Core", "ms": h3, "status": "ok" if (h3 and h3 < 60) else "busy"},
-            "hop4": {"name": "ISP ➔ Internet", "target": "Global DNS", "ms": h4, "status": "ok" if (h4 and h4 < 120) else "lag"},
+            "hop1": {"name": "Laptop ➔ Router", "target": self.gateway_ip, "ms": h1, "status": "ok" if (h1 is not None and h1 <= H1_WARN) else "lag"},
+            "hop2": {"name": "Router ➔ Bridge", "target": h2_target, "ms": h2, "status": (h2_status if not h2_active else ("ok" if h2 <= H2_WARN else "lag"))},
+            "hop3": {"name": "Your Street ➔ ISP Node", "target": "Regional ISP Peering", "ms": h3, "status": "ok" if (h3 is not None and h3 <= H3_WARN) else "lag"},
+            "hop4": {"name": "ISP ➔ Internet", "target": "Global DNS", "ms": h4, "status": "ok" if (h4 is not None and h4 <= H4_WARN) else "lag"},
             "diagnosis": diagnosis,
             "overall_status": overall_status,
+            "lag_stage": lag_stage,
             "total_rtt_ms": h4
         }
 
