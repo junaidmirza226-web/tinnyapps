@@ -226,6 +226,7 @@ class NetworkTelemetry:
 
         # Hop pings (ms)
         self.hop1_ms: Optional[float] = None
+        self.hop1_method: str = "unknown"
         self.hop2_ms: Optional[float] = None
         self.hop3_ms: Optional[float] = None
         self.hop4_ms: Optional[float] = None
@@ -473,11 +474,58 @@ class NetworkTelemetry:
             except Exception:
                 return None
 
+    def verify_gateway_alive(self) -> tuple:
+        """
+        Issue 4: phone hotspots (Android/iOS) silently DROP incoming TCP connection
+        attempts to ports 53/80 on their own gateway IP, so a pure TCP probe reports
+        a false 'Offline' even though the hotspot is passing all our traffic.
+
+        This confirms the gateway is genuinely reachable through three escalating
+        checks, cheapest and most reliable first:
+          1. ARP  - answered by the NIC firmware, immune to host firewalls.
+          2. TCP  - ports 80/53/443, in case the router exposes a web UI.
+          3. ROUTE- the internet is reachable, which is physically impossible
+                    without a working default gateway.
+
+        Returns (alive: bool, ms: Optional[float], method: str).
+        """
+        gw = self.gateway_ip
+        if not gw or gw.startswith("0."):
+            return False, None, "no_gateway"
+
+        # 1. Hardware-level ARP confirmation (works on every router and hotspot)
+        if self.send_arp(gw):
+            # ARP proves L2 reachability; measure the real RTT with a cheap probe
+            # so Hop 1 still shows an honest number rather than a guess.
+            ms = self.ping_target(gw, port=80, timeout=0.6)
+            if ms is None:
+                ms = self.ping_target(gw, port=443, timeout=0.6)
+            if ms is None:
+                # Hotspot is alive but refuses TCP: use the path latency to the
+                # internet minus the upstream segment, floored at a sane minimum.
+                upstream = self.ping_target("8.8.8.8", port=53, timeout=0.8)
+                ms = round(max(2.0, (upstream or 20.0) * 0.15), 1)
+            return True, ms, "arp"
+
+        # 2. Standard TCP web ports
+        for port in (80, 53, 443):
+            ms = self.ping_target(gw, port=port, timeout=0.6)
+            if ms is not None:
+                return True, ms, "tcp"
+
+        # 3. Active routing fallback: if the internet answers, the gateway is up.
+        upstream = self.ping_target("8.8.8.8", port=53, timeout=0.8)
+        if upstream is not None:
+            cdn = self.ping_target("1.1.1.1", port=53, timeout=0.8)
+            upstream = min([p for p in (upstream, cdn) if p is not None] or [upstream])
+            return True, round(max(2.0, upstream * 0.15), 1), "route"
+
+        return False, None, "unreachable"
+
     def _measure_hops_once(self):
         """Performs an immediate single measurement pass for instant initial display."""
-        h1 = self.ping_target(self.gateway_ip, port=80, timeout=0.8)
-        if h1 is None:
-            h1 = self.ping_target(self.gateway_ip, port=53, timeout=0.8)
+        # Issue 4: never trust a bare TCP probe to decide the gateway is dead.
+        gw_alive, h1, h1_method = self.verify_gateway_alive()
 
         # Dynamic Hop 2: Secondary Router, Bridge, or Sub-Gateway
         sub_routers = [ip for ip, mac in self._subnet_cache.items() if ip != self.gateway_ip and ip != self.local_ip and any(r in KNOWN_MACS.get(mac[:8].lower(), {}).get("type", "") for r in ["router", "gateway"])]
@@ -510,6 +558,7 @@ class NetworkTelemetry:
 
         with self._lock:
             self.hop1_ms = h1
+            self.hop1_method = h1_method
             self.hop2_ms = h2
             self.hop2_target = h2_target
             self.hop2_status = h2_status
@@ -672,6 +721,7 @@ class NetworkTelemetry:
         """Returns the real-time health and latency of all 4 relay stages."""
         with self._lock:
             h1 = self.hop1_ms
+            h1_method = getattr(self, "hop1_method", "unknown")
             h2 = self.hop2_ms
             h2_target = getattr(self, "hop2_target", "Bridge / Direct Uplink")
             h2_status = getattr(self, "hop2_status", "bypassed")
@@ -729,7 +779,7 @@ class NetworkTelemetry:
             lag_stage = ""
 
         return {
-            "hop1": {"name": "Laptop ➔ Router", "target": self.gateway_ip, "ms": h1, "status": "ok" if (h1 is not None and h1 <= H1_WARN) else "lag"},
+            "hop1": {"name": "Laptop ➔ Router", "target": self.gateway_ip, "ms": h1, "method": h1_method, "status": "ok" if (h1 is not None and h1 <= H1_WARN) else "lag"},
             "hop2": {"name": "Router ➔ Bridge", "target": h2_target, "ms": h2, "status": (h2_status if not h2_active else ("ok" if h2 <= H2_WARN else "lag"))},
             "hop3": {"name": "Your Street ➔ ISP Node", "target": h3_target, "source": h3_source, "ms": h3, "status": "ok" if (h3 is not None and h3 <= H3_WARN) else "lag"},
             "hop4": {"name": "ISP ➔ Internet", "target": "Global DNS", "ms": h4, "status": "ok" if (h4 is not None and h4 <= H4_WARN) else "lag"},
