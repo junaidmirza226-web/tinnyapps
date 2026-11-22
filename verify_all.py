@@ -24,6 +24,8 @@ def test_syntax():
         "app.py",
         "core/config.py",
         "core/network_telemetry.py",
+        "core/device_discovery.py",
+        "core/device_bandwidth.py",
         "core/speed_test.py",
         "core/router_ai.py",
         "core/updater.py",

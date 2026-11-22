@@ -10,7 +10,7 @@ import time
 import subprocess
 from typing import Dict, Any, Optional
 
-CURRENT_VERSION = "2.1.0"
+CURRENT_VERSION = "2.2.0"
 
 def find_workspace_dist_exe() -> Optional[str]:
     """Resolves the candidate updated executable from the workspace dist folder."""
@@ -74,7 +74,7 @@ class AutoUpdater:
                             "latest_version": f"v{self.current_version}",
                             "source": "local_build",
                             "staged_path": workspace_dist_exe,
-                            "message": f"NetGuardian v{self.current_version} is ready with hotspot gateway detection, calibrated Wi-Fi airtime headroom, and live UI updates."
+                            "message": f"NetGuardian v{self.current_version} is ready with device model discovery (mDNS/UPnP) and real-time per-peer bandwidth."
                         }
                 except Exception:
                     pass
