@@ -187,19 +187,23 @@ function updateRelayStagesUI(stages) {
     setHopError(h1MsEl, h1DotEl, h1Box);
   }
 
-  // Hop 2: Router to ONT Bridge
+  // Hop 2: Router to Bridge / Uplink
   const h2 = stages.hop2;
   const h2MsEl = document.getElementById("hop2-ms");
   const h2DotEl = document.getElementById("hop2-dot");
   const h2Box = document.getElementById("hop2-box");
-  if (h2.ms !== null) {
+  const h2TargetEl = document.getElementById("hop2-target");
+  if (h2TargetEl) {
+    h2TargetEl.innerText = h2.target || "Direct Link";
+  }
+  if (h2.status === "bypassed" || h2.ms === null) {
+    h2MsEl.innerText = "Bypassed";
+    h2MsEl.className = "hop-ms text-blue";
+    h2DotEl.className = "dot dot-blue";
+    h2Box.className = "hop-box";
+  } else {
     h2MsEl.innerText = `${h2.ms} ms`;
     applyHopHealth(h2.ms, 20, 50, h2MsEl, h2DotEl, h2Box);
-  } else {
-    h2MsEl.innerText = "Direct";
-    h2MsEl.className = "hop-ms text-green";
-    h2DotEl.className = "dot dot-green";
-    h2Box.className = "hop-box";
   }
 
   // Hop 3: Regional ISP Fiber Hub
@@ -392,7 +396,8 @@ async function loadInitialDevices(sweepNow = false) {
 
   try {
     const devices = await window.pywebview.api.scan_devices(sweepNow);
-    badge.innerText = `${devices.length} Online`;
+    const onlineDevices = devices.filter(d => d.is_online !== false);
+    badge.innerText = `${onlineDevices.length} Online`;
     container.innerHTML = "";
 
     if (devices.length === 0) {
@@ -426,11 +431,18 @@ async function loadInitialDevices(sweepNow = false) {
         tagText = "🟡 Untagged / New";
       }
 
-      // Router Origin Badge (Huawei Main vs Tenda Sub-Router)
-      const isTenda = (d.router_origin && d.router_origin.toLowerCase().includes("tenda")) || (d.ip && d.ip.startsWith("192.168.0."));
-      const originTag = isTenda 
-        ? `<span class="device-tag tag-subrouter">📡 Tenda Sub-Router</span>` 
-        : `<span class="device-tag tag-mainrouter">🌐 Huawei Main</span>`;
+      // Router Origin Badge (Dynamic: Hotspot, Sub-Router, or Gateway)
+      let originTag = "";
+      if (d.router_origin) {
+        let tagClass = "tag-mainrouter";
+        const originLower = d.router_origin.toLowerCase();
+        if (originLower.includes("hotspot")) {
+          tagClass = "tag-subrouter";
+        } else if (originLower.includes("tenda") || originLower.includes("sub") || originLower.includes("bridge")) {
+          tagClass = "tag-subrouter";
+        }
+        originTag = `<span class="device-tag ${tagClass}">${escapeHtml(d.router_origin)}</span>`;
+      }
 
       const statusTag = d.is_online !== false
         ? `<span class="device-status-badge status-online">🟢 Active</span>`
@@ -567,7 +579,7 @@ window.executeRouterHardwareBlock = async function() {
     }
   } catch (e) {}
   closeBlockModal();
-  showFeedback(`📋 Copied MAC (${mac})! Opening Huawei Router MAC Filter page...`);
+  showFeedback(`📋 Copied MAC (${mac})! Opening Router MAC Filter page...`);
   if (window.pywebview?.api) {
     await window.pywebview.api.open_router_mac_filter(mac);
   }

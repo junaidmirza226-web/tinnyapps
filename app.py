@@ -311,9 +311,45 @@ class NetGuardianBridge:
         return {"success": True, "message": "ISP evidence log cleared."}
 
     def get_router_status(self) -> Dict[str, Any]:
-        """Returns the learned router model and connection status."""
+        """Returns the dynamic or learned router model and connection status."""
         from core.config import get_router_info
-        return get_router_info()
+        info = get_router_info()
+        # Check if connected via mobile hotspot
+        is_hotspot_net = False
+        ssid = ""
+        try:
+            wifi_diag = WlanEngine.get_wifi_diagnostics()
+            ssid = wifi_diag.get("ssid", "")
+            is_hotspot_net = wifi_diag.get("is_hotspot", False)
+            if not is_hotspot_net and ssid:
+                phone_indicators = ["gt", "realme", "iphone", "galaxy", "pixel", "redmi", "xiaomi", "vivo", "oppo", "oneplus", "hotspot"]
+                if any(p in ssid.lower() for p in phone_indicators):
+                    is_hotspot_net = True
+        except Exception:
+            pass
+
+        if is_hotspot_net:
+            return {
+                "model": f"Mobile Hotspot ({ssid or 'Phone'})",
+                "vendor": "Cellular Hotspot",
+                "gateway_ip": self.telemetry.gateway_ip,
+                "status": "Tethered",
+                "learned": True,
+                "is_hotspot": True
+            }
+
+        # If current gateway doesn't match saved router_info, show dynamic gateway
+        if self.telemetry.gateway_ip and self.telemetry.gateway_ip != "0.0.0.0" and info.get("gateway_ip") != "auto" and info.get("gateway_ip") != self.telemetry.gateway_ip:
+            return {
+                "model": f"Gateway ({self.telemetry.gateway_ip})",
+                "vendor": "Local Network Gateway",
+                "gateway_ip": self.telemetry.gateway_ip,
+                "status": "Connected",
+                "learned": False,
+                "is_hotspot": False
+            }
+
+        return info
 
     def open_router_mac_filter(self, mac: str = "") -> Dict[str, Any]:
         """Opens router window directly to MAC filtering configuration page."""
