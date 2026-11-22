@@ -10,9 +10,10 @@ import json
 import time
 import subprocess
 from typing import Dict, Any, Optional
+from core.config import get_config_path
 
 CURRENT_VERSION = "1.2.0"
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json")
+CONFIG_PATH = get_config_path()
 
 class AutoUpdater:
     def __init__(self, current_version: str = CURRENT_VERSION):

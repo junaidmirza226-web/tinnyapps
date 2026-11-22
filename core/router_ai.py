@@ -10,13 +10,14 @@ import json
 import urllib.request
 import urllib.error
 from typing import Dict, Any, Optional
+from core.config import get_config_path
 
 # --- CONFIGURATION (Single-line swappable model) ---
 DEFAULT_AI_PROVIDER = "google"
 DEFAULT_AI_MODEL = "gemini-3.5-flash-lite"
 # Future upgrade options: "gemini-3.8-flash", "gemini-4-hydrogen"
 
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json")
+CONFIG_PATH = get_config_path()
 
 # Built-in instant blueprints for common routers (works 100% offline with 0 API calls)
 BUILTIN_BLUEPRINTS: Dict[str, Dict[str, Any]] = {

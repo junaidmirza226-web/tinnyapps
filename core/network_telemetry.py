@@ -320,6 +320,8 @@ class NetworkTelemetry:
             with self._lock:
                 self._subnet_cache.update(found)
             return self._subnet_cache
+        except Exception:
+            return self._subnet_cache
         finally:
             self._is_sweeping = False
 
