@@ -1256,3 +1256,31 @@ body {
   border-left-color: var(--color-red);
   color: #fca5a5;
 }
+
+/* ============================================================
+   Sprint 6: router DHCP naming status strip
+   ============================================================ */
+.dhcp-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 7px 11px;
+  margin: 0 0 10px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.08);
+  border-left: 3px solid var(--text-dim);
+  color: var(--text-muted);
+}
+.dhcp-status.ok {
+  background: rgba(16, 185, 129, 0.1);
+  border-left-color: var(--color-green);
+  color: #6ee7b7;
+}
+.dhcp-status.warn {
+  background: rgba(245, 158, 11, 0.1);
+  border-left-color: var(--color-amber);
+  color: #fcd34d;
+}
+.dhcp-status.hidden { display: none; }

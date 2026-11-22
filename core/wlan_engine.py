@@ -10,7 +10,16 @@ import subprocess
 import re
 from typing import Dict, Any, Optional
 
-wlan = ctypes.windll.wlanapi
+# Windows-only DLL. Same object on Windows; on other platforms a proxy that
+# raises OSError per call, which every call site already catches so the engine
+# reports "unavailable" instead of breaking the import.
+if hasattr(ctypes, "windll"):
+    wlan = ctypes.windll.wlanapi
+else:  # pragma: no cover - non-Windows only
+    class _MissingWin32:
+        def __getattr__(self, name):
+            raise OSError(f"wlanapi.{name} is unavailable on this platform")
+    wlan = _MissingWin32()
 
 # Wi-Fi Structures
 class DOT11_SSID(ctypes.Structure):

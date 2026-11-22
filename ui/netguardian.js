@@ -56,6 +56,10 @@ function initNetGuardian() {
   // Live in-app update detector: polls every 6 seconds so newly compiled builds pop up instantly
   setInterval(() => handleCheckUpdates(false), 6000);
 
+  // Sprint 6: router DHCP naming status (where phone names come from)
+  refreshDhcpNameStatus();
+  setTimeout(() => refreshDhcpNameStatus(), 6000);   // DHCP fetch is async
+
   // Sprint 5: 24h sparkline + overnight health check
   refreshSparkline();
   setTimeout(() => refreshSparkline(), 5000);   // catch the first recorded sample
@@ -567,6 +571,49 @@ async function loadInitialDevices(sweepNow = false) {
   }
 }
 
+// --- Sprint 6: tell the user where phone names come from ---
+
+// Phones use randomised Wi-Fi MACs and ignore multicast, so the router's DHCP
+// table is the only place their real name can be read. This renders an honest
+// status line instead of silently showing "Smartphone" forever.
+function renderDhcpNameStatus(info) {
+  const box = document.getElementById("dhcp-name-status");
+  if (!box) return;
+  if (!info) { box.className = "dhcp-status hidden"; return; }
+
+  const state = info.state || "idle";
+  const named = info.named || 0;
+  const count = info.count || 0;
+
+  if (state === "ok" && count > 0) {
+    box.className = "dhcp-status ok";
+    box.innerText = `📋 Router named ${named} of ${count} device(s) from its DHCP table.`;
+  } else if (state === "ok") {
+    box.className = "dhcp-status warn";
+    box.innerText = "📋 Router reachable but its DHCP table was empty.";
+  } else if (state === "fetching") {
+    box.className = "dhcp-status";
+    box.innerText = "⏳ Reading device names from your router…";
+  } else if (state === "idle" || info.error === "no_credentials") {
+    box.className = "dhcp-status warn";
+    box.innerText = "💡 Add your router login in Settings so phones show their real " +
+                    "names (e.g. realme-GT-6) instead of \"Smartphone\".";
+  } else {
+    box.className = "dhcp-status warn";
+    box.innerText = `⚠️ Could not read the router's device list (${info.error || "unknown"}). ` +
+                    "Names fall back to hardware lookup.";
+  }
+}
+
+async function refreshDhcpNameStatus() {
+  if (!window.pywebview?.api?.get_dhcp_client_names) return;
+  try {
+    renderDhcpNameStatus(await window.pywebview.api.get_dhcp_client_names(false));
+  } catch (e) {
+    renderDhcpNameStatus({ state: "error", error: "bridge error" });
+  }
+}
+
 // --- Sprint 3: discovery badge + honest live per-device rate ---
 
 // Small pill showing HOW the name was learned, so the user trusts it.
@@ -576,10 +623,17 @@ function renderDiscoveryBadge(d) {
     "UPnP/SSDP": "UPnP",
     "mDNS/Bonjour": "mDNS",
     "NetBIOS": "NetBIOS",
+    // Sprint 6: the router's DHCP lease table named this device
+    "router_dhcp": "Router",
   };
   const label = labels[d.discovery_source] || d.discovery_source;
   const svc = d.discovered_service ? ` · ${d.discovered_service}` : "";
-  return ` <span class="device-tag tag-discovery" title="Name detected via ${escapeHtml(d.discovery_source)}">🔎 ${escapeHtml(label)}${escapeHtml(svc)}</span>`;
+  // Sprint 6: be explicit about why a router-sourced name is trustworthy
+  const title = d.named_by_router
+    ? "Name read from your router's DHCP lease table"
+    : `Name detected via ${d.discovery_source}`;
+  const icon = d.named_by_router ? "📋" : "🔎";
+  return ` <span class="device-tag tag-discovery" title="${escapeHtml(title)}">${icon} ${escapeHtml(label)}${escapeHtml(svc)}</span>`;
 }
 
 // Renders ↓/↑ in dedicated aligned column.
@@ -672,7 +726,10 @@ window.confirmBlockDevice = async function() {
       const res = await window.pywebview.api.kick_device_router(mac, ip, name);
 
       if (res.ok) {
-        showFeedback(`✅ ${res.message}`);
+        showFeedback(res.message);
+      } else if (res.error === "unverified") {
+        // Router took the request but never confirmed it: do NOT say blocked.
+        showFeedback(res.message);
       } else if (res.fell_back) {
         const fb = await window.pywebview.api.block_device(mac, ip, name);
         showFeedback(`⚠️ ${res.message} ${fb.message || ""}`);
@@ -684,6 +741,7 @@ window.confirmBlockDevice = async function() {
         showRouterSetupHint();
       }
       loadInitialDevices();
+      refreshDhcpNameStatus();
     } catch (err) {
       console.error("Block error:", err);
       showFeedback("Error blocking device.");
@@ -701,14 +759,25 @@ function showRouterSetupHint() {
 
 window.unblockDevice = async function(mac) {
   showFeedback(`Unblocking device (${mac})...`);
-  if (window.pywebview?.api) {
-    try {
-      const res = await window.pywebview.api.unblock_device(mac);
-      showFeedback(`✅ Device (${mac}) unblocked!`);
-      await loadInitialDevices();
-    } catch (err) {
-      console.error("Unblock error:", err);
+  if (!window.pywebview?.api) return;
+  try {
+    // Sprint 6: remove the real router rule first. The local flag alone would
+    // clear the "BLOCKED" badge while the router still refuses the device.
+    const res = await window.pywebview.api.unblock_device_router(mac, "");
+    if (res.ok) {
+      showFeedback(res.message || `✅ Device (${mac}) unblocked.`);
+    } else if (res.error === "no_credentials") {
+      // No router login: clear the local record and be explicit about limits.
+      await window.pywebview.api.unblock_device(mac);
+      showFeedback("⚠️ Cleared locally. Add your router login in Settings so " +
+                   "future blocks/unblocks apply on the router itself.");
+    } else {
+      showFeedback(`❌ ${res.message || "The router did not accept the unblock."}`);
     }
+    await loadInitialDevices();
+  } catch (err) {
+    console.error("Unblock error:", err);
+    showFeedback("❌ Unblock failed.");
   }
 };
 

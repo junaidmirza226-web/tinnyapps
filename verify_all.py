@@ -33,6 +33,12 @@ def test_syntax():
         "core/speed_test.py",
         "core/router_ai.py",
         "core/updater.py",
+        "core/device_discovery.py",
+        "core/device_bandwidth.py",
+        "core/secrets.py",
+        "core/router_client.py",
+        "core/history.py",
+        "core/isp_report.py",
         "widget/floating_pill.py"
     ]
     for pf in py_files:
@@ -48,9 +54,17 @@ def test_syntax():
 
 def test_interface_contract():
     log_pass("2. Interface Contract (JS <-> Python Bridge)")
-    import app
-    bridge = app.NetGuardianBridge()
-    py_methods = {m for m in dir(bridge) if not m.startswith("_") and callable(getattr(bridge, m))}
+    # Static AST audit instead of instantiating the bridge: constructing it opens
+    # Win32 adapters, which only exists on Windows. Reading the class definition
+    # checks the exact same contract and runs anywhere.
+    import ast
+    with open(os.path.join(WORKSPACE, "app.py"), "r", encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    cls = next(n for n in tree.body
+               if isinstance(n, ast.ClassDef) and n.name == "NetGuardianBridge")
+    py_methods = {n.name for n in cls.body
+                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  and not n.name.startswith("_")}
     
     with open(os.path.join(WORKSPACE, "ui", "netguardian.js"), "r", encoding="utf-8") as f:
         js_code = f.read()
@@ -84,6 +98,9 @@ def test_dom_and_handlers():
 
 def test_telemetry_live():
     log_pass("4. Live Hardware Telemetry & Subnet Radar")
+    if os.name != "nt":
+        print("  ⏭️  Skipped: needs real Windows adapters (wlanapi / iphlpapi).")
+        return
     from core.network_telemetry import NetworkTelemetry
     telem = NetworkTelemetry()
     bw = telem.poll_bandwidth()
@@ -97,6 +114,91 @@ def test_telemetry_live():
     print(f"  ✅ Process Bandwidth Engine Live: {len(hogs)} top network apps monitored.")
     telem._stop_event.set()
 
+def test_sprint6_router_names():
+    log_pass("5. Sprint 6: Router DHCP Names, Real AP Kick, Unblock")
+    from core.router_client import (RouterClient, normalize_mac, clean_hostname,
+                                    ADAPTER_STATUS, get_dhcp_name_map)
+    from core.device_discovery import merge_router_names
+
+    # -- MAC normalisation -------------------------------------------------
+    assert normalize_mac("AA-BB-CC-DD-EE-FF") == "aa:bb:cc:dd:ee:ff"
+    assert normalize_mac("1a2b3c4d5e6f") == "1a:2b:3c:4d:5e:6f"
+    assert normalize_mac("nonsense") == ""
+    print("  ✅ MAC normalisation (colon, dash and compact forms)")
+
+    # -- hostname hygiene: junk must never become a device name ------------
+    assert clean_hostname("realme-GT-6") == "realme-GT-6"
+    for junk in ("", "unnamed", "unknown", "*", "SSID-1", "LAN2",
+                 "1a:2b:3c:4d:5e:6f", 'var DhcpList = [ "Phone', "<b>"):
+        assert clean_hostname(junk, "1a:2b:3c:4d:5e:6f") == "", junk
+    print("  ✅ Junk / interface / firmware-artifact hostnames rejected")
+
+    # -- multi-format DHCP table parsing -----------------------------------
+    pipe = ("HostName|IP|MAC\n"
+            "realme-GT-6|192.168.100.23|1A-2B-3C-4D-5E-6F\n"
+            "DESKTOP-JQ7|192.168.100.14|AA:BB:CC:11:22:33")
+    got = {c["mac"]: c["name"] for c in RouterClient._parse_dhcp_table(pipe)}
+    assert got.get("1a:2b:3c:4d:5e:6f") == "realme-GT-6", got
+    assert got.get("aa:bb:cc:11:22:33") == "DESKTOP-JQ7", got
+
+    html_doc = ("<tr><td>Galaxy-S24</td><td>192.168.100.31</td>"
+                "<td>de:ad:be:ef:00:11</td></tr>")
+    got = RouterClient._parse_dhcp_table(html_doc)
+    assert got[0]["name"] == "Galaxy-S24" and got[0]["ip"] == "192.168.100.31", got
+
+    js_arr = 'var L = [ "realme-GT-6,192.168.100.23,1a2b3c4d5e6f", "TV,192.168.100.40,AABBCC112233" ];'
+    got = {c["mac"]: c["name"] for c in RouterClient._parse_dhcp_table(js_arr)}
+    assert got.get("1a:2b:3c:4d:5e:6f") == "realme-GT-6", got
+    assert got.get("aa:bb:cc:11:22:33") == "TV", got
+
+    json_doc = ('[{"mac":"1a:2b:3c:4d:5e:6f","ip":"192.168.100.23","name":"realme-GT-6"},'
+                '{"mac":"de:ad:be:ef:00:11","ip":"192.168.100.31","name":"Galaxy-S24"}]')
+    got = {c["mac"]: c["name"] for c in RouterClient._parse_dhcp_table(json_doc)}
+    assert got.get("1a:2b:3c:4d:5e:6f") == "realme-GT-6", got
+    assert RouterClient._parse_dhcp_table("") == []
+    print("  ✅ DHCP table parsed from pipe, HTML, JS-array and JSON firmware")
+
+    # -- name merge precedence ---------------------------------------------
+    identity = {"192.168.100.14": {"friendly_name": "desktop-jq7.local",
+                                   "discovery": "mdns", "sources": ["mdns"],
+                                   "mac": "aa:bb:cc:11:22:33"},
+                "192.168.100.23": {"mac": "1a:2b:3c:4d:5e:6f", "sources": []}}
+    name_map = {"by_mac": {
+        "aa:bb:cc:11:22:33": {"mac": "aa:bb:cc:11:22:33",
+                              "ip": "192.168.100.14", "name": "DESKTOP-JQ7"},
+        "1a:2b:3c:4d:5e:6f": {"mac": "1a:2b:3c:4d:5e:6f",
+                              "ip": "192.168.100.23", "name": "realme-GT-6"},
+    }, "by_ip": {}}
+    merged = merge_router_names(identity, name_map)
+    assert merged["192.168.100.14"]["friendly_name"] == "desktop-jq7.local", "mDNS must win"
+    assert merged["192.168.100.23"]["friendly_name"] == "realme-GT-6", "DHCP must name the phone"
+    assert merged["192.168.100.23"]["discovery"] == "router_dhcp"
+    assert merge_router_names(identity, {}) == identity
+    print("  ✅ DHCP names fill gaps; a live mDNS name is never overwritten")
+
+    # -- kick honesty: no credentials / bad MAC / unreachable --------------
+    c = RouterClient("192.168.100.1", username="", password="")
+    assert c.block_device("aa:bb:cc:dd:ee:ff")["error"] == "no_credentials"
+    c2 = RouterClient("192.168.100.1", username="admin", password="x", vendor="huawei")
+    assert c2.block_device("not-a-mac")["error"] == "no_mac"
+    c3 = RouterClient("192.168.100.1", username="admin", password="x", vendor="uknown")
+    assert c3.block_device("aa:bb:cc:dd:ee:ff")["error"] == "unsupported_vendor"
+    print("  ✅ Kick refuses honestly instead of pretending to block")
+
+    # -- ledger advertises DHCP support ------------------------------------
+    for vendor in ("huawei", "tenda"):
+        assert ADAPTER_STATUS[vendor]["dhcp_names"] is True
+        assert ADAPTER_STATUS[vendor]["verified"] is False, \
+            "must stay unverified: no real hardware test has run"
+    print("  ✅ Adapter ledger updated, still marked unverified (no real hardware test)")
+
+    # -- DHCP cache degrades safely ---------------------------------------
+    state = get_dhcp_name_map("192.168.100.1")["state"]
+    assert state in ("idle", "fetching", "ok", "error"), state
+    assert get_dhcp_name_map("")["by_mac"] == {}
+    print(f"  ✅ DHCP name cache returns a valid state without credentials ({state})")
+
+
 def main():
     print("\n" + "#"*60)
     print("   NETGUARDIAN MULTI-PASS VERIFICATION RUNNER")
@@ -105,6 +207,7 @@ def main():
     test_interface_contract()
     test_dom_and_handlers()
     test_telemetry_live()
+    test_sprint6_router_names()
     print("\n" + "#"*60)
     print("   🎉 ALL VERIFICATION PASSES COMPLETED WITH ZERO ERRORS!")
     print("#"*60 + "\n")

@@ -530,11 +530,27 @@ class NetGuardianBridge:
         result = client.block_device(mac)
         if result.get("ok"):
             block_device_entry(mac, ip, name)
+            verified = bool(result.get("verified"))
             return {
                 "ok": True,
+                "verified": verified,
+                "message": (f"✅ {name or mac} is blocked — the router's own blacklist "
+                            f"confirms it. It will drop off within a few seconds."
+                            if verified else
+                            f"Router accepted the MAC-filter rule for {name or mac}. "
+                            f"The device should drop off within a few seconds."),
+                "result": result,
+            }
+        # Sprint 6: a write that the router accepted but never confirmed is its
+        # own honest outcome - the device is NOT proven blocked.
+        if result.get("error") == "unverified":
+            return {
+                "ok": False,
+                "error": "unverified",
                 "verified": False,
-                "message": f"Router accepted the MAC-filter rule for {name or mac}. "
-                           f"The device should drop off within a few seconds.",
+                "message": f"⚠️ {name or mac} was NOT confirmed blocked. The router took "
+                           f"the request but does not list the device in its filter. "
+                           f"Check the router's MAC filter page.",
                 "result": result,
             }
         return {
@@ -543,6 +559,57 @@ class NetGuardianBridge:
             "message": result.get("message", "Router did not accept the block."),
             "result": result,
         }
+
+    def unblock_device_router(self, mac: str, name: str = "") -> Dict[str, Any]:
+        """Lets a previously blocked device back onto the network."""
+        from core.config import load_config, unblock_device_entry
+        from core.router_client import client_for
+
+        client = client_for(self.telemetry.gateway_ip or "", load_config())
+        if not client.credentials_configured():
+            return {"ok": False, "error": "no_credentials",
+                    "message": "Router login not configured, so the router block "
+                               "cannot be removed automatically."}
+        result = client.unblock_device(mac)
+        if result.get("ok"):
+            try:
+                unblock_device_entry(mac)
+            except Exception:
+                pass
+            return {"ok": True, "verified": bool(result.get("verified")),
+                    "message": result.get("message", "Device unblocked."),
+                    "result": result}
+        return {"ok": False, "error": result.get("error"),
+                "message": result.get("message", "Router did not accept the unblock."),
+                "result": result}
+
+    def get_dhcp_client_names(self, refresh: bool = False) -> Dict[str, Any]:
+        """
+        Router DHCP lease table (Sprint 6). This is where phone hostnames such as
+        'realme-GT-6' come from - multicast discovery cannot see them.
+        """
+        from core.config import load_config
+        from core.router_client import get_dhcp_name_map
+
+        try:
+            name_map = get_dhcp_name_map(self.telemetry.gateway_ip or "",
+                                         load_config(), force=bool(refresh))
+            clients = [
+                {"mac": mac, "ip": e.get("ip", ""), "name": e.get("name", "")}
+                for mac, e in (name_map.get("by_mac") or {}).items()
+            ]
+            return {
+                "ok": name_map.get("state") == "ok",
+                "state": name_map.get("state", "idle"),
+                "error": name_map.get("error", ""),
+                "endpoint": name_map.get("endpoint", ""),
+                "count": len(clients),
+                "named": sum(1 for c in clients if c["name"]),
+                "clients": clients,
+            }
+        except Exception as e:
+            return {"ok": False, "state": "error", "error": str(e),
+                    "count": 0, "named": 0, "clients": []}
 
     # ------------------------------------------------------------------ #
     #  Sprint 4: 24-hour history
