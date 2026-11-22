@@ -851,23 +851,35 @@ window.handleApplyUpdate = async function() {
 
 // Progressive 3-Tier UI Toggle (Everyday Simple <-> Advanced Technical)
 let isAdvancedMode = false;
-window.toggleAdvancedMode = function() {
-  isAdvancedMode = !isAdvancedMode;
+
+function applyAdvancedMode() {
   const sec = document.getElementById("advanced-tech-section");
   const btn = document.getElementById("btn-toggle-advanced");
-  if (isAdvancedMode) {
-    sec?.classList.remove("hidden");
-    if (btn) {
-      btn.innerText = "⚙️ Advanced: ON";
-      btn.classList.add("active");
+
+  // Single source of truth: the wrapper holds every technical card
+  // (Wi-Fi PHY/link rates/BSSID, speed ceiling, live counters, DNS tools).
+  if (sec) {
+    if (isAdvancedMode) {
+      sec.classList.remove("hidden");
+    } else {
+      sec.classList.add("hidden");
     }
+  }
+
+  if (btn) {
+    btn.innerText = isAdvancedMode ? "⚙️ Advanced: ON" : "⚙️ Advanced: OFF";
+    btn.classList.toggle("active", isAdvancedMode);
+    btn.setAttribute("aria-expanded", isAdvancedMode ? "true" : "false");
+  }
+}
+
+window.toggleAdvancedMode = function() {
+  isAdvancedMode = !isAdvancedMode;
+  applyAdvancedMode();
+  if (isAdvancedMode) {
     showFeedback("Technical diagnostics & power tools unlocked.");
   } else {
-    sec?.classList.add("hidden");
-    if (btn) {
-      btn.innerText = "⚙️ Advanced: OFF";
-      btn.classList.remove("active");
-    }
+    showFeedback("Clean view restored.");
   }
 };
 
