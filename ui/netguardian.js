@@ -6,24 +6,51 @@
 
 let activeHogApp = null;
 let pollTimer = null;
+let isInitialized = false;
 
+function safeInit() {
+  if (isInitialized) return;
+  if (window.pywebview && window.pywebview.api) {
+    isInitialized = true;
+    initNetGuardian();
+  }
+}
+
+// 1. Direct check in case pywebview is already ready
+if (window.pywebview && window.pywebview.api) {
+  safeInit();
+}
+
+// 2. PyWebView ready event
 window.addEventListener("pywebviewready", () => {
-  initNetGuardian();
+  safeInit();
 });
 
-// Fallback initialization
+// 3. Fallback initialization on DOMContentLoaded
 document.addEventListener("DOMContentLoaded", () => {
   setupEventListeners();
-  if (!window.pywebview) {
-    console.log("Waiting for PyWebView API...");
-  }
+  safeInit();
 });
+
+// 4. Fallback polling for pywebview bridge
+const initPoller = setInterval(() => {
+  if (isInitialized) {
+    clearInterval(initPoller);
+  } else if (window.pywebview && window.pywebview.api) {
+    clearInterval(initPoller);
+    safeInit();
+  }
+}, 150);
+setTimeout(() => clearInterval(initPoller), 5000);
 
 function initNetGuardian() {
   setupEventListeners();
   loadInitialDevices();
   startRealtimeLoop();
   checkRouterStatus();
+  // Auto-refresh devices after 4 seconds (once background ARP sweep fills cache), and every 20 seconds
+  setTimeout(() => loadInitialDevices(false), 4000);
+  setInterval(() => loadInitialDevices(false), 20000);
   setTimeout(() => handleCheckUpdates(false), 2500);
 }
 
@@ -680,6 +707,10 @@ window.handleCheckUpdates = async function(manual = false) {
   const text = document.getElementById("update-status-text");
   if (!window.pywebview?.api) return;
 
+  if (manual) {
+    showFeedback("🔍 Checking for updates...");
+  }
+
   try {
     const res = await window.pywebview.api.check_for_updates();
     if (res && res.has_update) {
@@ -690,13 +721,22 @@ window.handleCheckUpdates = async function(manual = false) {
       if (titleEl) titleEl.innerText = `⚡ NetGuardian Update Available (${res.latest_version})`;
       if (msgEl) msgEl.innerText = res.message || "A new update is ready. Click below to install and restart seamlessly.";
       document.getElementById("update-available-banner")?.classList.remove("hidden");
+      if (manual) {
+        showFeedback(`⚡ NetGuardian ${res.latest_version} is ready! Click "1-Click Update & Restart" in the banner.`);
+      }
     } else {
       if (dot) dot.className = "dot dot-green";
-      if (text) text.innerText = res.current_version ? `v${res.current_version}` : "v1.2.0";
-      if (manual) showFeedback("NetGuardian is already up to date!");
+      const ver = res?.latest_version || "v1.2.1";
+      if (text) text.innerText = ver;
+      if (manual) {
+        showFeedback(`✓ NetGuardian is up to date (${ver}).`);
+      }
     }
   } catch (e) {
     console.error("Check update error:", e);
+    if (manual) {
+      showFeedback(`Check update error: ${e}`);
+    }
   }
 };
 
@@ -710,7 +750,7 @@ window.handleApplyUpdate = async function() {
     btn.disabled = true;
     btn.innerText = "⏳ Applying Update & Restarting...";
   }
-  showFeedback("🚀 Applying update... NetGuardian will restart in 2 seconds.");
+  showFeedback("🚀 Applying update... NetGuardian will restart automatically.");
 
   if (window.pywebview?.api) {
     try {
@@ -724,6 +764,10 @@ window.handleApplyUpdate = async function() {
       }
     } catch (e) {
       showFeedback(`Update failed: ${e}`);
+      if (btn) {
+        btn.disabled = false;
+        btn.innerText = "🚀 1-Click Update & Restart";
+      }
     }
   }
 };

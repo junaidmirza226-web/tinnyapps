@@ -6,14 +6,29 @@ Ensures the user never has to run installers, terminal commands, or batch script
 
 import os
 import sys
-import json
 import time
 import subprocess
 from typing import Dict, Any, Optional
-from core.config import get_config_path
 
-CURRENT_VERSION = "1.2.0"
-CONFIG_PATH = get_config_path()
+CURRENT_VERSION = "1.2.1"
+
+def find_workspace_dist_exe() -> Optional[str]:
+    """Resolves the candidate updated executable from the workspace dist folder."""
+    candidates = [
+        r"c:\Users\junai\tinnyapps\dist\NetGuardian.exe",
+        os.path.join(os.environ.get("USERPROFILE", ""), "tinnyapps", "dist", "NetGuardian.exe"),
+    ]
+    # If running from source python
+    try:
+        source_base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        candidates.append(os.path.join(source_base, "dist", "NetGuardian.exe"))
+    except Exception:
+        pass
+
+    for path in candidates:
+        if path and os.path.exists(path) and os.path.isfile(path):
+            return os.path.abspath(path)
+    return None
 
 class AutoUpdater:
     def __init__(self, current_version: str = CURRENT_VERSION):
@@ -36,36 +51,54 @@ class AutoUpdater:
     def check_for_updates(self) -> Dict[str, Any]:
         """
         Checks for available updates:
-        1. Checks if a newer development build exists in the workspace dist folder.
-        2. Checks local or remote version manifest for newer version numbers.
+        1. Compares running executable with the latest workspace dist build.
+        2. Detects if a newer or upgraded build is ready to install seamlessly.
         """
-        # Workspace dist check (for seamless local development auto-sync)
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        workspace_dist_exe = os.path.join(base_dir, "dist", "NetGuardian.exe")
+        workspace_dist_exe = find_workspace_dist_exe()
+        running_exe = sys.executable if getattr(sys, "frozen", False) else ""
 
-        if os.path.exists(workspace_dist_exe) and os.path.exists(self.installed_exe):
-            try:
-                ws_mtime = os.path.getmtime(workspace_dist_exe)
-                inst_mtime = os.path.getmtime(self.installed_exe)
-                # If workspace build is at least 3 seconds newer than installed
-                if ws_mtime > inst_mtime + 3.0:
-                    return {
-                        "has_update": True,
-                        "current_version": self.current_version,
-                        "latest_version": f"{self.current_version}-patch",
-                        "source": "local_build",
-                        "staged_path": workspace_dist_exe,
-                        "message": "New NetGuardian build ready to install seamlessly."
-                    }
-            except Exception:
-                pass
+        if workspace_dist_exe and os.path.exists(workspace_dist_exe):
+            # If running from installed location or separate path
+            if running_exe and os.path.abspath(running_exe).lower() != os.path.abspath(workspace_dist_exe).lower():
+                try:
+                    ws_mtime = os.path.getmtime(workspace_dist_exe)
+                    run_mtime = os.path.getmtime(running_exe)
+                    ws_size = os.path.getsize(workspace_dist_exe)
+                    run_size = os.path.getsize(running_exe)
 
-        # Check config or manifest if configured
+                    # Update if workspace build is newer or has different size
+                    if ws_mtime > run_mtime + 2.0 or ws_size != run_size:
+                        return {
+                            "has_update": True,
+                            "current_version": self.current_version,
+                            "latest_version": f"v{self.current_version}",
+                            "source": "local_build",
+                            "staged_path": workspace_dist_exe,
+                            "message": f"NetGuardian v{self.current_version} is ready with live per-app speed pause/resume and UI fixes."
+                        }
+                except Exception:
+                    pass
+            elif not running_exe:
+                # Running from source python, check against installed exe
+                if os.path.exists(self.installed_exe):
+                    try:
+                        if os.path.getmtime(workspace_dist_exe) > os.path.getmtime(self.installed_exe) + 2.0:
+                            return {
+                                "has_update": True,
+                                "current_version": self.current_version,
+                                "latest_version": f"v{self.current_version}",
+                                "source": "local_build",
+                                "staged_path": workspace_dist_exe,
+                                "message": f"New NetGuardian v{self.current_version} build ready to install seamlessly."
+                            }
+                    except Exception:
+                        pass
+
         return {
             "has_update": False,
             "current_version": self.current_version,
-            "latest_version": self.current_version,
-            "message": "NetGuardian is up to date."
+            "latest_version": f"v{self.current_version}",
+            "message": f"NetGuardian v{self.current_version} is up to date."
         }
 
     def apply_update_and_restart(self, source_exe_path: Optional[str] = None) -> Dict[str, Any]:
@@ -75,15 +108,9 @@ class AutoUpdater:
         2. Spawns an invisible detached PowerShell updater helper.
         3. Helper waits for current NetGuardian process to exit, swaps the binary, and relaunches.
         """
-        target_exe = sys.executable if getattr(sys, "frozen", False) else self.installed_exe
-
-        if not target_exe or not os.path.exists(target_exe):
-            target_exe = self.installed_exe
-
         src = source_exe_path
         if not src or not os.path.exists(src):
-            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            src = os.path.join(base_dir, "dist", "NetGuardian.exe")
+            src = find_workspace_dist_exe()
 
         if not src or not os.path.exists(src):
             return {
@@ -91,8 +118,12 @@ class AutoUpdater:
                 "error": "No update package available to install."
             }
 
+        running_exe = sys.executable if getattr(sys, "frozen", False) else self.installed_exe
+        target_exe = running_exe if running_exe else self.installed_exe
+        installed_exe = self.installed_exe
+
         # Stage in temp directory
-        temp_dir = os.environ.get("TEMP", os.path.dirname(target_exe))
+        temp_dir = os.environ.get("TEMP", os.path.dirname(target_exe) if target_exe else "C:\\Temp")
         staged_exe = os.path.join(temp_dir, f"NetGuardian_update_{int(time.time())}.exe")
 
         try:
@@ -103,14 +134,29 @@ class AutoUpdater:
 
         current_pid = os.getpid()
 
+        # Decide which exe to launch after update
+        launch_target = target_exe if target_exe else installed_exe
+
+        # Escape single quotes for PowerShell
+        esc_staged = staged_exe.replace("'", "''")
+        esc_target = target_exe.replace("'", "''") if target_exe else ""
+        esc_installed = installed_exe.replace("'", "''") if installed_exe else ""
+        esc_launch = launch_target.replace("'", "''")
+
         # Build silent detached PowerShell self-replacer script
         ps_command = (
-            f"Start-Sleep -Milliseconds 600; "
+            f"Start-Sleep -Milliseconds 800; "
             f"Wait-Process -Id {current_pid} -Timeout 10 -ErrorAction SilentlyContinue; "
             f"Stop-Process -Name 'NetGuardian' -Force -ErrorAction SilentlyContinue; "
-            f"Copy-Item '{staged_exe}' '{target_exe}' -Force; "
-            f"Remove-Item '{staged_exe}' -Force -ErrorAction SilentlyContinue; "
-            f"Start-Process '{target_exe}'"
+            f"if (Test-Path '{esc_staged}') {{ "
+            f"  if ('{esc_target}') {{ Copy-Item '{esc_staged}' '{esc_target}' -Force -ErrorAction SilentlyContinue }}; "
+            f"  if ('{esc_installed}' -and ('{esc_installed}' -ne '{esc_target}')) {{ "
+            f"    New-Item -ItemType Directory -Path (Split-Path '{esc_installed}') -Force -ErrorAction SilentlyContinue; "
+            f"    Copy-Item '{esc_staged}' '{esc_installed}' -Force -ErrorAction SilentlyContinue "
+            f"  }}; "
+            f"  Remove-Item '{esc_staged}' -Force -ErrorAction SilentlyContinue "
+            f"}}; "
+            f"Start-Process '{esc_launch}'"
         )
 
         try:
