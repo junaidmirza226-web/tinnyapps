@@ -78,6 +78,31 @@ else:
     print("  (running as admin - skipped)")
 
 # ===================================================================
+print("\n=== READABLE LIST: NO JUMPING ===\n")
+import time as _time  # noqa: E402
+sm = at.AppTrafficMeter()
+sm._state = "running"
+sm._names = {1: "Steady.exe", 2: "Spiky.exe"}
+sm._totals = {1: [0, 0], 2: [0, 0]}
+sm._prev = {1: [0, 0], 2: [0, 0]}
+
+
+def tick(steady, spiky):
+    sm._totals[1][0] += steady
+    sm._totals[2][0] += spiky
+    sm._prev_time = _time.perf_counter() - 1.0
+    return [r["name"] for r in sm.top_apps(min_interval=0)]
+
+
+for _ in range(6):
+    order = tick(500_000, 100_000)
+t(order[0] == "Steady.exe", "steady app ranks first", order)
+order = tick(500_000, 900_000)          # one-second spike from the other app
+t(order[0] == "Steady.exe", "a single 1-second spike does not reshuffle the list", order)
+order = tick(500_000, 0)                # spiky app goes quiet for a second
+t("Spiky.exe" in order, "a 1-second pause does not make a row vanish", order)
+
+# ===================================================================
 print("\n=== STOP APP SAFETY ===\n")
 from core.process_monitor import ProcessMonitor, is_protected  # noqa: E402
 for name in ("svchost.exe", "lsass.exe", "csrss.exe", "explorer.exe", "MsMpEng.exe",

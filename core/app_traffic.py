@@ -16,6 +16,7 @@ the meter reports state "needs_admin" and never shows a guessed number.
 """
 
 import ctypes
+import math
 import os
 import struct
 import threading
@@ -29,6 +30,8 @@ from typing import Any, Dict, List, Optional
 # --------------------------------------------------------------------------- #
 
 SESSION_NAME = "NetGuardian-AppTraffic"
+SMOOTHING_SECONDS = 4.0   # readable list: averages out one-second bursts
+MIN_SHOWN_BPS = 100.0     # below this an app drops off the list
 
 # {7DD42A49-5329-4832-8DFD-43D979153A88} Microsoft-Windows-Kernel-Network
 KERNEL_NETWORK_GUID = "7DD42A49-5329-4832-8DFD-43D979153A88"
@@ -256,6 +259,7 @@ class AppTrafficMeter:
         self._prev_time = 0.0
         self._last_rates: List[Dict[str, Any]] = []
         self._names: Dict[int, str] = {}
+        self._smooth: Dict[str, Dict[str, Any]] = {}   # name -> smoothed row
         self._state = "stopped"                         # stopped|running|needs_admin|error
         self._error = ""
         self._session = TRACEHANDLE(0)
@@ -436,7 +440,27 @@ class AppTrafficMeter:
 
         self._prev = totals
         self._prev_time = now
-        rows = sorted(by_name.values(),
+
+        # Smooth over ~4 seconds so the list stays readable: one-second bursts
+        # no longer reshuffle the order or make rows blink in and out. The
+        # first reading of an app is shown as measured.
+        alpha = 1.0 - math.exp(-dt / SMOOTHING_SECONDS)
+        for name in set(self._smooth) | set(by_name):
+            raw = by_name.get(name)
+            old = self._smooth.get(name)
+            if old is None:
+                self._smooth[name] = dict(raw)
+                continue
+            d = raw["download_bps"] if raw else 0.0
+            u = raw["upload_bps"] if raw else 0.0
+            old["download_bps"] += alpha * (d - old["download_bps"])
+            old["upload_bps"] += alpha * (u - old["upload_bps"])
+            if raw:
+                old["pids"] = raw["pids"]
+            if old["download_bps"] + old["upload_bps"] < MIN_SHOWN_BPS:
+                del self._smooth[name]
+
+        rows = sorted((dict(r, pids=list(r["pids"])) for r in self._smooth.values()),
                       key=lambda r: r["download_bps"] + r["upload_bps"], reverse=True)
         for r in rows:
             r["download_bps"] = round(r["download_bps"], 1)

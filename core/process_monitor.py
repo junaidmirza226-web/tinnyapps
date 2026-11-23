@@ -54,6 +54,8 @@ PROTECTED_PROCESSES = {
 # Alert when one app moves this much (bytes/s) - enough to slow a typical line.
 BUSY_DOWN_BPS = 1024 * 1024        # 1 MB/s  (~8 Mbps)
 BUSY_UP_BPS = 256 * 1024           # 256 KB/s (~2 Mbps)
+ALERT_AFTER_SECONDS = 4.0          # must stay busy this long before we warn
+ALERT_HOLD_SECONDS = 15.0          # keep the warning up this long after it calms
 
 
 def is_protected(name: str) -> bool:
@@ -147,22 +149,48 @@ class ProcessMonitor:
             })
         return out
 
+    _busy_since: Dict[str, float] = {}
+    _last_alert: Optional[Dict[str, Any]] = None
+    _last_alert_time: float = 0.0
+
     @classmethod
     def check_airtime_contention(cls) -> Optional[Dict[str, Any]]:
-        """Alerts only when an app is measurably moving a lot of data right now."""
+        """
+        Alerts only when an app has been moving a lot of data for a few
+        seconds, and keeps the alert up briefly after it calms down, so the
+        banner never blinks on and off.
+        """
+        now = time.time()
+        busy_now = set()
+        alert = None
         for app in get_meter().top_apps():
             down, up = app["download_bps"], app["upload_bps"]
             if down >= BUSY_DOWN_BPS or up >= BUSY_UP_BPS:
-                return {
-                    "alert": True,
-                    "app_name": app["name"],
-                    "pids": list(app["pids"]),
-                    "can_stop": not is_protected(app["name"]),
-                    "message": (f"{app['name']} is using {format_rate(down)} down and "
-                                f"{format_rate(up)} up right now. That can slow everything "
-                                f"else on this PC."),
-                }
+                busy_now.add(app["name"])
+                since = cls._busy_since.setdefault(app["name"], now)
+                if alert is None and now - since >= ALERT_AFTER_SECONDS:
+                    alert = cls._make_alert(app)
+        cls._busy_since = {n: t for n, t in cls._busy_since.items() if n in busy_now}
+        if alert:
+            cls._last_alert, cls._last_alert_time = alert, now
+            return alert
+        if cls._last_alert and now - cls._last_alert_time < ALERT_HOLD_SECONDS:
+            return cls._last_alert
+        cls._last_alert = None
         return None
+
+    @staticmethod
+    def _make_alert(app: Dict[str, Any]) -> Dict[str, Any]:
+        down, up = app["download_bps"], app["upload_bps"]
+        return {
+            "alert": True,
+            "app_name": app["name"],
+            "pids": list(app["pids"]),
+            "can_stop": not is_protected(app["name"]),
+            "message": (f"{app['name']} is using {format_rate(down)} down and "
+                        f"{format_rate(up)} up right now. That can slow everything "
+                        f"else on this PC."),
+        }
 
     @classmethod
     def terminate_app(cls, app_name_or_pid: str) -> Dict[str, Any]:

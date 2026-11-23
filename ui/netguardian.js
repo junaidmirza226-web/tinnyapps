@@ -121,7 +121,15 @@ async function pollRealtimeData() {
     if (data.top_apps) {
       window.__ngLastApps = data.top_apps;
       window.__ngAppsStatus = data.top_apps_status || null;
-      updateTopHogsUI(data.top_apps);
+      // Readable list: redraw at most every 3 s, and never while the mouse is
+      // over it (so the user can read a row and click its button).
+      const list = document.getElementById("hogs-container");
+      const hovering = list && list.matches(":hover");
+      const nowMs = Date.now();
+      if (!hovering && nowMs - (window.__ngAppsDrawnAt || 0) >= APPS_REDRAW_MS) {
+        window.__ngAppsDrawnAt = nowMs;
+        updateTopHogsUI(data.top_apps);
+      }
     }
     maybeRecordHistory();
   } catch (err) {
@@ -496,6 +504,7 @@ let isAdvancedMode = false;
 // Sprint 7: Simple Mode shows the 3 biggest consumers; Advanced shows them all.
 // The backend already sorts by real bandwidth, so slicing is honest.
 const SIMPLE_MODE_APP_LIMIT = 3;
+const APPS_REDRAW_MS = 3000;
 
 function selectAppsForMode(apps, advanced) {
   if (!apps) return [];
