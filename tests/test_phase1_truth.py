@@ -103,6 +103,27 @@ order = tick(500_000, 0)                # spiky app goes quiet for a second
 t("Spiky.exe" in order, "a 1-second pause does not make a row vanish", order)
 
 # ===================================================================
+print("\n=== OPTIMIZE: ONLY REAL, UNDOABLE CHANGES ===\n")
+from core import optimizer as opt  # noqa: E402
+measured = {"Cloudflare": 143.3, "Google": 61.5, "Quad9": 52.6,
+            "AdGuard (blocks ads)": 205.8, "Control D (blocks ads)": 203.3}
+t(opt.choose_dns(60.6, measured, False) == (None, False),
+  "keeps current DNS when nothing is clearly faster (52.6 vs 60.6 ms)")
+t(opt.choose_dns(120.0, measured, False) == ("Quad9", False),
+  "switches to the fastest when it is clearly faster")
+t(opt.choose_dns(60.6, measured, True) == (None, True),
+  "skips ad blocking when it would make lookups 3x slower")
+fast_ads = dict(measured, **{"AdGuard (blocks ads)": 70.0})
+t(opt.choose_dns(60.6, fast_ads, True) == ("AdGuard (blocks ads)", False),
+  "uses ad blocking when it costs little")
+qid, pkt = opt._dns_query_packet("google.com")
+t(pkt[12:24] == b"\x06google\x03com\x00" and pkt[-4:] == b"\x00\x01\x00\x01",
+  "DNS lookup packet is well formed")
+src_opt = open(os.path.join(ROOT, "core", "optimizer.py"), encoding="utf-8").read()
+t("autotuninglevel" not in src_opt and "ResetServerAddresses" in src_opt,
+  "no placebo tweaks; Undo restores automatic DNS")
+
+# ===================================================================
 print("\n=== STOP APP SAFETY ===\n")
 from core.process_monitor import ProcessMonitor, is_protected  # noqa: E402
 for name in ("svchost.exe", "lsass.exe", "csrss.exe", "explorer.exe", "MsMpEng.exe",

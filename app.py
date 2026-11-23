@@ -112,6 +112,19 @@ class NetGuardianBridge:
         """Returns the top bandwidth-consuming PC apps in real time."""
         return ProcessMonitor.get_top_bandwidth_apps(limit=5)
 
+    # -- Optimize (fastest DNS, ad blocking, background apps last) ------ #
+    def get_optimize_status(self) -> Dict[str, Any]:
+        from core import optimizer
+        return optimizer.status()
+
+    def run_optimize(self, block_ads: bool = True, background_last: bool = True) -> Dict[str, Any]:
+        from core import optimizer
+        return optimizer.optimize(block_ads=bool(block_ads), background_last=bool(background_last))
+
+    def undo_optimize(self) -> Dict[str, Any]:
+        from core import optimizer
+        return optimizer.undo()
+
     def pause_network_app(self, app_name: str) -> Dict[str, Any]:
         """Switches off one app's internet (firewall rule). The app stays open."""
         return ProcessMonitor.pause_app(app_name)

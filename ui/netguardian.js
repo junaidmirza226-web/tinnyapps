@@ -54,6 +54,7 @@ function initNetGuardian() {
 
   // Sprint 7: reflecting real router-login state on the header button
   refreshRouterLoginButtonState();
+  setTimeout(() => refreshOptimizeState(), 1500);
 
   // Sprint 6: router DHCP naming status (where phone names come from)
   refreshDhcpNameStatus();
@@ -1015,6 +1016,71 @@ window.executeRouterHardwareBlock = async function() {
   if (window.pywebview?.api) {
     await window.pywebview.api.open_router_mac_filter(mac);
   }
+};
+
+// ---- Optimize: fastest DNS, ad blocking, background apps last (undoable) ----
+async function refreshOptimizeState() {
+  if (!window.pywebview?.api?.get_optimize_status) return null;
+  try {
+    const st = await window.pywebview.api.get_optimize_status();
+    const label = document.getElementById("btn-optimize-label");
+    if (label) label.innerText = st.active ? "Optimized ✓" : "Optimize";
+    const undo = document.getElementById("btn-opt-undo");
+    const run = document.getElementById("btn-opt-run");
+    if (undo) undo.classList.toggle("hidden", !st.active);
+    if (run) run.classList.toggle("hidden", !!st.active);
+    const out = document.getElementById("optimize-result");
+    if (out && st.active) {
+      out.innerText = `Optimized on ${st.applied_at}:\n• ` + (st.summary || []).join("\n• ");
+    }
+    return st;
+  } catch (e) { return null; }
+}
+
+window.openOptimizeModal = async function() {
+  document.getElementById("optimize-result").innerText = "";
+  document.getElementById("optimize-modal")?.classList.remove("hidden");
+  await refreshOptimizeState();
+};
+
+window.closeOptimizeModal = function() {
+  document.getElementById("optimize-modal")?.classList.add("hidden");
+};
+
+window.handleRunOptimize = async function() {
+  const btn = document.getElementById("btn-opt-run");
+  const out = document.getElementById("optimize-result");
+  btn.disabled = true;
+  btn.innerText = "⏳ Testing… (about 20 seconds)";
+  out.innerText = "";
+  try {
+    const res = await window.pywebview.api.run_optimize(
+      document.getElementById("opt-ads").checked,
+      document.getElementById("opt-bg").checked);
+    out.innerText = res.lines && res.lines.length ? "• " + res.lines.join("\n• ") : (res.message || "");
+  } catch (e) {
+    out.innerText = "Optimize failed: " + e;
+  } finally {
+    btn.disabled = false;
+    btn.innerText = "⚡ Optimize now";
+    const keep = out.innerText;
+    await refreshOptimizeState();
+    out.innerText = keep;
+  }
+};
+
+window.handleUndoOptimize = async function() {
+  const out = document.getElementById("optimize-result");
+  out.innerText = "Undoing…";
+  try {
+    const res = await window.pywebview.api.undo_optimize();
+    out.innerText = res.message;
+  } catch (e) {
+    out.innerText = "Undo failed: " + e;
+  }
+  const keep = out.innerText;
+  await refreshOptimizeState();
+  out.innerText = keep;
 };
 
 // Pause = switch off one app's internet (Windows Firewall). The app stays open.

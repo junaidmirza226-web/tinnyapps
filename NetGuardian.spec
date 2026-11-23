@@ -39,6 +39,7 @@ a = Analysis(
         'core.router_ai',
         'core.version',
         'core.app_traffic',
+        'core.optimizer',
         'widget.floating_pill',
     ],
     hookspath=[],

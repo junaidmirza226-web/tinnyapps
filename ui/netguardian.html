@@ -40,6 +40,9 @@
         <button class="btn-boost" id="btn-open-speedtest" style="background: linear-gradient(135deg, #0284c7, #2563eb);">
           <span class="icon">🚀</span> Speed Test
         </button>
+        <button class="btn-boost" id="btn-optimize" onclick="openOptimizeModal()" title="Make browsing feel faster: fastest DNS, ad blocking, background apps last. One click to undo.">
+          <span class="icon">⚡</span> <span id="btn-optimize-label">Optimize</span>
+        </button>
         <button class="btn-secondary" id="btn-launch-pill" title="Show desktop floating speed pill">
           📌 Desktop Pill
         </button>
@@ -324,6 +327,26 @@
 
       <!-- Device Tag Modal Dialog -->
       <!-- Sprint 7: Router Credentials Modal -->
+      <div id="optimize-modal" class="modal-overlay hidden">
+        <div class="modal-card" style="max-width: 500px;">
+          <div class="modal-header">
+            <h3 style="margin: 0; font-size: 17px; color: #f8fafc;">⚡ Optimize</h3>
+            <button onclick="closeOptimizeModal()" class="btn-ghost">✕</button>
+          </div>
+          <div class="modal-body" style="padding: 14px 20px; font-size: 13px; color: #cbd5e1; line-height: 1.5;">
+            <p style="margin: 0 0 10px;">Makes browsing feel faster. It can't raise your plan's top speed, and everything can be undone with one click.</p>
+            <label style="display:block; margin: 6px 0;"><input type="checkbox" id="opt-dns" checked disabled> Use the fastest DNS (only if clearly faster)</label>
+            <label style="display:block; margin: 6px 0;"><input type="checkbox" id="opt-ads" checked> Block ads (skipped if it would slow you down)</label>
+            <label style="display:block; margin: 6px 0;"><input type="checkbox" id="opt-bg" checked> Background apps go last (Windows Update, OneDrive)</label>
+            <div id="optimize-result" class="selectable" style="margin-top: 12px; white-space: pre-line;"></div>
+          </div>
+          <div class="modal-footer" style="display:flex; justify-content:flex-end; gap: 8px;">
+            <button onclick="handleUndoOptimize()" class="btn-ghost hidden" id="btn-opt-undo">↩ Undo</button>
+            <button onclick="handleRunOptimize()" class="btn-boost" id="btn-opt-run">⚡ Optimize now</button>
+          </div>
+        </div>
+      </div>
+
       <div id="router-login-modal" class="modal-overlay hidden">
         <div class="modal-card" style="max-width: 460px;">
           <div class="modal-header">
