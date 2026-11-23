@@ -1,0 +1,2049 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetGuardian — Option 5 (Windows 11 Native Left-Rail)</title>
+  <style>
+    /* =========================================================
+       DESIGN TOKENS — Windows 11 Fluent / Mica Light Theme
+       Accents: Windows Calm Blue (#0067C0) & Soft Emerald (#107C10)
+       Subtle Amber (#C27803) reserved for gentle warning banner
+       ========================================================= */
+    :root {
+      /* Preview stage */
+      --stage-bg: #202124;
+      --stage-toolbar-bg: #2b2d31;
+      --stage-toolbar-border: #3f4248;
+
+      /* Windows 11 Mica / Fluent surfaces */
+      --app-bg: #f3f3f3;
+      --surface: #ffffff;
+      --surface-subtle: #fafafa;
+      --surface-hover: #f5f5f5;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+
+      /* Typography */
+      --text-primary: #1a1a1a;
+      --text-secondary: #525252;
+      --text-muted: #737373;
+
+      /* Accent 1: Windows Calm Blue */
+      --blue: #0067c0;
+      --blue-hover: #005a9e;
+      --blue-soft: #eef6fc;
+      --blue-border: #b8daf5;
+
+      /* Accent 2: Soft Emerald Green */
+      --green: #107c10;
+      --green-hover: #0b630b;
+      --green-soft: #eff8ef;
+      --green-border: #bfe3bf;
+
+      /* Subtle Amber (Gentle warning & paused badge) */
+      --amber: #c27803;
+      --amber-soft: #fef9ec;
+      --amber-border: #f5dda3;
+      --amber-text: #8a5300;
+
+      /* Muted Danger (Stop/Block hover & blocked state) */
+      --danger: #c42b1c;
+      --danger-soft: #fdf2f2;
+      --danger-border: #f5c2c0;
+
+      --radius-window: 10px;
+      --radius-card: 10px;
+      --radius-row: 8px;
+      --radius-btn: 6px;
+      --radius-pill: 999px;
+
+      --shadow-window: 0 24px 64px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.035);
+
+      --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      width: 100%;
+      background:
+        radial-gradient(circle at 18% 12%, rgba(0, 103, 192, 0.14), transparent 44%),
+        radial-gradient(circle at 84% 86%, rgba(16, 124, 16, 0.10), transparent 44%),
+        var(--stage-bg);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* =========================================================
+       PREVIEW HARNESS & FLOATING SIZE SWITCHER BAR
+       ========================================================= */
+    .preview-stage {
+      min-height: 100vh;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px 20px 24px;
+      gap: 12px;
+      overflow: auto;
+    }
+
+    .preview-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background-color: var(--stage-toolbar-bg);
+      border: 1px solid var(--stage-toolbar-border);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
+      font-size: 12px;
+      color: #d4d4d8;
+      user-select: none;
+    }
+
+    .preview-toolbar .pt-label {
+      color: #a1a1aa;
+      padding-right: 8px;
+      margin-right: 2px;
+      border-right: 1px solid var(--stage-toolbar-border);
+      font-weight: 500;
+    }
+
+    .pt-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: #d4d4d8;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .pt-btn:hover {
+      background-color: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+    }
+
+    .pt-btn.active {
+      background-color: var(--blue);
+      color: #ffffff;
+    }
+
+    /* =========================================================
+       WINDOWS 11 DESKTOP APP FRAME (1040x660 | 880x560 | Fit)
+       ========================================================= */
+    .app-window {
+      width: 1040px;
+      height: 660px;
+      max-width: 100%;
+      background-color: var(--app-bg);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+      transition: width 0.22s ease, height 0.22s ease;
+    }
+
+    .app-window.compact {
+      width: 880px;
+      height: 560px;
+    }
+
+    .app-window.fit-mode {
+      width: min(100%, 1160px);
+      height: calc(100vh - 82px);
+      min-height: 540px;
+    }
+
+    /* =========================================================
+       1. TOP BAR (#top-bar)
+       ========================================================= */
+    #top-bar {
+      height: 52px;
+      flex-shrink: 0;
+      background-color: #f9f9f9;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px 0 16px;
+      gap: 10px;
+      user-select: none;
+    }
+
+    .app-window.compact #top-bar {
+      height: 48px;
+      padding: 0 8px 0 12px;
+      gap: 6px;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .app-logo {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      background-color: var(--blue-soft);
+      border: 1px solid var(--blue-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .app-name {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    .router-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background-color: var(--green-soft);
+      border: 1px solid var(--green-border);
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .app-window.compact .router-pill {
+      padding: 2px 7px;
+      font-size: 11.5px;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: var(--green);
+      flex-shrink: 0;
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .app-window.compact .top-actions {
+      gap: 5px;
+    }
+
+    .version-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 0 2px;
+      white-space: nowrap;
+    }
+
+    .top-divider {
+      width: 1px;
+      height: 18px;
+      background-color: var(--border-strong);
+      margin: 0 2px;
+    }
+
+    /* Fluent-style Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: var(--radius-btn);
+      border: 1px solid var(--border-strong);
+      background-color: var(--surface);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      box-shadow: 0 1px 0 rgba(0, 0, 0, 0.03);
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+
+    .app-window.compact .btn {
+      height: 27px;
+      padding: 0 8px;
+      font-size: 12.5px;
+      gap: 5px;
+    }
+
+    .btn:hover {
+      background-color: var(--surface-hover);
+      border-color: #b8bec7;
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 1px;
+    }
+
+    .btn-blue {
+      background-color: var(--blue);
+      border-color: var(--blue);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .btn-blue:hover {
+      background-color: var(--blue-hover);
+      border-color: var(--blue-hover);
+    }
+
+    .btn-blue-soft {
+      background-color: var(--blue-soft);
+      border-color: var(--blue-border);
+      color: var(--blue);
+      font-weight: 600;
+    }
+
+    .btn-blue-soft:hover {
+      background-color: #e0effb;
+    }
+
+    .btn-update {
+      background-color: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
+      font-weight: 600;
+    }
+
+    .btn-update:hover {
+      background-color: #e2f3e2;
+      border-color: #9dd49d;
+    }
+
+    .btn-amber-soft {
+      background-color: #ffffff;
+      border-color: #e6b85c;
+      color: var(--amber-text);
+      font-weight: 600;
+    }
+
+    .btn-amber-soft:hover {
+      background-color: #fdf1d6;
+    }
+
+    .btn-sm {
+      height: 26px;
+      padding: 0 9px;
+      font-size: 12px;
+      border-radius: 5px;
+    }
+
+    .btn-danger-hover:hover {
+      background-color: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+
+    .btn-blocked {
+      background-color: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: var(--danger);
+      font-weight: 600;
+    }
+
+    .btn-blocked:hover {
+      background-color: #fae5e5;
+    }
+
+    /* Windows 11 Toggle Switch */
+    .switch-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .app-window.compact .switch-label {
+      font-size: 12.5px;
+      gap: 5px;
+    }
+
+    .switch {
+      position: relative;
+      width: 36px;
+      height: 19px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+      position: absolute;
+    }
+
+    .switch-track {
+      position: absolute;
+      inset: 0;
+      background-color: #ffffff;
+      border: 1px solid #8c8c8c;
+      border-radius: var(--radius-pill);
+      transition: background-color 0.16s ease, border-color 0.16s ease;
+    }
+
+    .switch-thumb {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background-color: #5c5c5c;
+      transition: transform 0.16s ease, background-color 0.16s ease;
+    }
+
+    .switch input:checked + .switch-track {
+      background-color: var(--blue);
+      border-color: var(--blue);
+    }
+
+    .switch input:checked + .switch-track .switch-thumb {
+      transform: translateX(17px);
+      background-color: #ffffff;
+    }
+
+    /* Native Windows 11 Caption Buttons */
+    .win-controls {
+      display: flex;
+      align-items: center;
+      gap: 1px;
+      margin-left: 2px;
+    }
+
+    .win-ctrl-btn {
+      width: 28px;
+      height: 26px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .win-ctrl-btn:hover {
+      background-color: #e9e9e9;
+      color: var(--text-primary);
+    }
+
+    .win-ctrl-btn.close:hover {
+      background-color: var(--danger);
+      color: #ffffff;
+    }
+
+    /* =========================================================
+       2. TWO-COLUMN MAIN WORKSPACE (LEFT RAIL ~33% | RIGHT PANE ~67%)
+       ========================================================= */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 33% 1fr;
+      overflow: hidden;
+    }
+
+    .app-window.compact .workspace {
+      grid-template-columns: 34% 1fr;
+    }
+
+    /* LEFT RAIL (Fixed / Anchored) */
+    .left-rail {
+      background-color: #f6f6f6;
+      border-right: 1px solid var(--border);
+      padding: 16px 14px 24px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+    }
+
+    .app-window.compact .left-rail {
+      padding: 12px 10px 22px 12px;
+      gap: 10px;
+    }
+
+    /* RIGHT PANE (Scrollable) */
+    .right-pane {
+      padding: 16px 18px 28px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    .app-window.compact .right-pane {
+      padding: 12px 12px 24px 12px;
+      gap: 10px;
+    }
+
+    .left-rail::-webkit-scrollbar,
+    .right-pane::-webkit-scrollbar {
+      width: 6px;
+    }
+    .left-rail::-webkit-scrollbar-thumb,
+    .right-pane::-webkit-scrollbar-thumb {
+      background: #d1d5db;
+      border-radius: 99px;
+    }
+
+    /* Shared Fluent Card */
+    .card {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 15px 16px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .app-window.compact .card {
+      padding: 12px 13px;
+    }
+
+    /* =========================================================
+       LEFT RAIL: 1. VERDICT CARD (#verdict)
+       ========================================================= */
+    #verdict {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      border-top: 3px solid var(--green);
+    }
+
+    .verdict-icon-wrap {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background-color: var(--green-soft);
+      border: 1px solid var(--green-border);
+      color: var(--green);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .app-window.compact .verdict-icon-wrap {
+      width: 34px;
+      height: 34px;
+    }
+
+    .verdict-headline {
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.22;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .app-window.compact .verdict-headline {
+      font-size: 17.5px;
+    }
+
+    .verdict-reason {
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .app-window.compact .verdict-reason {
+      font-size: 13px;
+    }
+
+    .why-link {
+      background: none;
+      border: none;
+      color: var(--blue);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      margin-left: 4px;
+      padding: 0;
+    }
+
+    .why-link:hover {
+      color: var(--blue-hover);
+    }
+
+    .why-explanation {
+      padding: 9px 11px;
+      border-radius: 7px;
+      background-color: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-size: 13px;
+      display: none;
+    }
+
+    .why-explanation.open {
+      display: block;
+    }
+
+    .btn-full {
+      width: 100%;
+      height: 34px;
+      justify-content: center;
+    }
+
+    .app-window.compact .btn-full {
+      height: 31px;
+      font-size: 12.5px;
+    }
+
+    /* =========================================================
+       LEFT RAIL: 2. LIVE SPEED CARD (#live-speed)
+       ========================================================= */
+    #live-speed {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .speed-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
+    .speed-live-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--green);
+      text-transform: none;
+      letter-spacing: 0;
+    }
+
+    .speed-stack {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .speed-tile {
+      padding: 10px 11px;
+      border-radius: 8px;
+      background-color: var(--surface-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .app-window.compact .speed-tile {
+      padding: 8px 9px;
+    }
+
+    .speed-label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-bottom: 3px;
+    }
+
+    .speed-value {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: var(--text-primary);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .app-window.compact .speed-value {
+      font-size: 20px;
+    }
+
+    .speed-unit {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-left: 2px;
+    }
+
+    .plan-row {
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .plan-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .plan-edit-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      width: 24px;
+      height: 24px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .plan-edit-btn:hover {
+      background-color: var(--blue-soft);
+      border-color: var(--blue-border);
+      color: var(--blue);
+    }
+
+    .plan-input {
+      width: 58px;
+      height: 25px;
+      border: 1px solid var(--blue);
+      border-radius: 5px;
+      padding: 0 6px;
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--text-primary);
+      background-color: #ffffff;
+    }
+
+    /* =========================================================
+       RIGHT PANE: 3. GENTLE WARNING BANNER (#usage-warning)
+       ========================================================= */
+    #usage-warning {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background-color: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      color: var(--amber-text);
+      font-size: 13px;
+    }
+
+    #usage-warning.hidden {
+      display: none;
+    }
+
+    .banner-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .banner-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .banner-dismiss {
+      width: 24px;
+      height: 24px;
+      border: none;
+      background: transparent;
+      color: var(--amber-text);
+      opacity: 0.7;
+      border-radius: 5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .banner-dismiss:hover {
+      opacity: 1;
+      background-color: rgba(194, 120, 3, 0.12);
+    }
+
+    /* =========================================================
+       RIGHT PANE: 4 & 5. APPS & DEVICES CARDS
+       ========================================================= */
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .app-window.compact .card-header {
+      margin-bottom: 7px;
+    }
+
+    .card-title {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .header-link {
+      background: none;
+      border: none;
+      color: var(--blue);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px 7px;
+      border-radius: 5px;
+    }
+
+    .header-link:hover {
+      background-color: var(--blue-soft);
+    }
+
+    .item-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .app-window.compact .item-list {
+      gap: 6px;
+    }
+
+    .list-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: var(--radius-row);
+      background-color: var(--surface-subtle);
+      border: 1px solid var(--border);
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .app-window.compact .list-row {
+      padding: 7px 9px;
+    }
+
+    .list-row:hover {
+      background-color: #ffffff;
+      border-color: var(--border-strong);
+    }
+
+    .list-row.is-paused {
+      background-color: #fafafa;
+      border-style: dashed;
+      border-color: var(--border-strong);
+    }
+
+    .list-row.is-blocked {
+      background-color: var(--danger-soft);
+      border-color: var(--danger-border);
+    }
+
+    .row-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .row-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .app-window.compact .row-icon {
+      width: 28px;
+      height: 28px;
+    }
+
+    .list-row.is-paused .row-icon {
+      opacity: 0.55;
+    }
+
+    .row-info {
+      min-width: 0;
+    }
+
+    .row-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .app-window.compact .row-name {
+      font-size: 13px;
+    }
+
+    .row-meta {
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 1px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .list-row.is-paused .row-meta {
+      color: var(--text-muted);
+    }
+
+    .row-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+    }
+
+    .badge-paused {
+      background-color: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      color: var(--amber-text);
+    }
+
+    .badge-this-device {
+      background-color: var(--blue-soft);
+      border: 1px solid var(--blue-border);
+      color: var(--blue);
+      padding: 3px 10px;
+      font-size: 12px;
+    }
+
+    .badge-blocked {
+      background-color: #ffffff;
+      border: 1px solid var(--danger-border);
+      color: var(--danger);
+    }
+
+    /* Empty State for Apps */
+    #apps-empty-state {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 26px 16px;
+      border-radius: 8px;
+      border: 1px dashed var(--border-strong);
+      background-color: var(--surface-subtle);
+      gap: 7px;
+    }
+
+    #apps-empty-state.visible {
+      display: flex;
+    }
+
+    .empty-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background-color: var(--green-soft);
+      border: 1px solid var(--green-border);
+      color: var(--green);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* =========================================================
+       RIGHT PANE: 6. COLLAPSIBLE ADVANCED PANEL (#advanced-panel)
+       ========================================================= */
+    #advanced-panel {
+      display: none;
+      flex-direction: column;
+      gap: 11px;
+      padding-top: 2px;
+    }
+
+    #advanced-panel.visible {
+      display: flex;
+    }
+
+    .advanced-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    .advanced-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background-color: var(--border-strong);
+    }
+
+    .advanced-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 11px;
+    }
+
+    .route-stages {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      margin-top: 9px;
+    }
+
+    .route-node {
+      flex: 1;
+      padding: 8px 5px;
+      border-radius: 7px;
+      background-color: var(--surface-subtle);
+      border: 1px solid var(--border);
+      text-align: center;
+    }
+
+    .route-node.good {
+      background-color: var(--green-soft);
+      border-color: var(--green-border);
+    }
+
+    .route-name {
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .route-ms {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .route-node.good .route-ms {
+      color: var(--green);
+    }
+
+    .route-arrow {
+      color: var(--text-muted);
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+
+    .wifi-summary-pill {
+      margin-top: 9px;
+      padding: 9px 11px;
+      border-radius: 8px;
+      background-color: var(--green-soft);
+      border: 1px solid var(--green-border);
+      color: var(--green);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .isp-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* =========================================================
+       CORNER SAMPLE DATA NOTE, TOAST & INLINE REPORT MODAL
+       ========================================================= */
+    .window-corner-note {
+      position: absolute;
+      right: 12px;
+      bottom: 5px;
+      font-size: 11px;
+      color: var(--text-muted);
+      opacity: 0.78;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    .in-app-toast {
+      position: absolute;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%) translateY(14px);
+      background-color: #1f1f1f;
+      color: #ffffff;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 40;
+      white-space: nowrap;
+    }
+
+    .in-app-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+      pointer-events: auto;
+    }
+
+    /* Inline Modal for Internet Company Report */
+    .modal-backdrop {
+      position: absolute;
+      inset: 0;
+      background-color: rgba(0, 0, 0, 0.42);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-dialog {
+      width: 460px;
+      max-width: 100%;
+      background-color: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 18px 20px;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.28);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .modal-title {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .report-box {
+      background-color: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 13px;
+      font-size: 13px;
+      color: var(--text-primary);
+      line-height: 1.55;
+      white-space: pre-line;
+    }
+
+    .modal-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    @keyframes pulseOpacity {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+    .testing-pulse {
+      animation: pulseOpacity 0.75s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body>
+  <div class="preview-stage">
+
+    <!-- FLOATING SIZE SWITCHER BAR ABOVE APP FRAME -->
+    <div class="preview-toolbar" role="toolbar" aria-label="Window preview size">
+      <span class="pt-label">NetGuardian · Option 5</span>
+      <button id="size-default-btn" class="pt-btn active" type="button">1040 × 660</button>
+      <button id="size-compact-btn" class="pt-btn" type="button">880 × 560</button>
+      <button id="size-fit-btn" class="pt-btn" type="button">Fit</button>
+    </div>
+
+    <!-- =======================================================
+         WINDOWS 11 DESKTOP APP FRAME
+         ======================================================= -->
+    <div id="netguardian-window" class="app-window" role="application" aria-label="NetGuardian Desktop Window">
+
+      <!-- 1. TOP BAR (#top-bar) -->
+      <header id="top-bar">
+        <div class="brand-group">
+          <div class="app-logo" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+              <path d="M12 2.5L4.5 5.6V11.3C4.5 16.2 7.7 20.4 12 21.8C16.3 20.4 19.5 16.2 19.5 11.3V5.6L12 2.5Z" fill="#DCECFB" stroke="#0067C0" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M9 12.2L11.1 14.3L15.3 9.9" stroke="#107C10" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <span class="app-name">NetGuardian</span>
+          <span id="router-status" class="router-pill" title="Connected to your home router">
+            <span class="status-dot"></span>
+            Router linked
+          </span>
+        </div>
+
+        <div class="top-actions">
+          <button id="optimize-btn" class="btn" type="button" title="Makes web browsing and video calls feel smoother">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
+            </svg>
+            <span>Optimize</span>
+          </button>
+
+          <button id="speedtest-btn" class="btn" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-9-9"/>
+              <path d="M12 12l5-5"/>
+            </svg>
+            <span>Speed test</span>
+          </button>
+
+          <!-- Subtle green Update available button -->
+          <button id="update-btn" class="btn btn-update" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5M5 12l7-7 7 7"/>
+            </svg>
+            <span>Update available</span>
+          </button>
+
+          <span class="version-label">v2.6.1</span>
+
+          <span class="top-divider" aria-hidden="true"></span>
+
+          <label class="switch-label" for="advanced-switch">
+            <span>Advanced</span>
+            <span class="switch">
+              <input id="advanced-switch" type="checkbox" />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </span>
+          </label>
+
+          <!-- Windows 11 Caption Buttons -->
+          <div class="win-controls" aria-hidden="true">
+            <button class="win-ctrl-btn" type="button" tabindex="-1" title="Minimize">
+              <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.2"/></svg>
+            </button>
+            <button class="win-ctrl-btn" type="button" tabindex="-1" title="Maximize">
+              <svg width="10" height="10" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+            </button>
+            <button class="win-ctrl-btn close" type="button" tabindex="-1" title="Close">
+              <svg width="10" height="10" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- 2. TWO-COLUMN MAIN WORKSPACE -->
+      <div class="workspace">
+
+        <!-- =====================================================
+             LEFT RAIL (~33% WIDTH, FIXED / ANCHORED)
+             ===================================================== -->
+        <aside class="left-rail" aria-label="Status summary">
+
+          <!-- 1. VERDICT CARD (#verdict) -->
+          <section id="verdict" class="card">
+            <div class="verdict-icon-wrap" aria-hidden="true">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 6L9 17l-5-5"/>
+              </svg>
+            </div>
+
+            <div>
+              <h1 class="verdict-headline">Everything looks healthy.</h1>
+              <p class="verdict-reason" style="margin-top: 5px;">
+                Your Wi-Fi and internet company are both running smoothly.
+                <button id="why-toggle" class="why-link" type="button" aria-expanded="false">Why?</button>
+              </p>
+            </div>
+
+            <div id="why-box" class="why-explanation">
+              Your speed is close to your 50 Mbps plan, your home Wi-Fi signal is strong, and websites are responding without delay.
+            </div>
+
+            <button id="verdict-report-btn" class="btn btn-full" type="button">
+              Create report for your internet company
+            </button>
+          </section>
+
+          <!-- 2. LIVE SPEED CARD (#live-speed) -->
+          <section id="live-speed" class="card">
+            <div class="speed-header">
+              <span>Live speed right now</span>
+              <span id="speed-live-tag" class="speed-live-tag">
+                <span class="status-dot"></span> Live
+              </span>
+            </div>
+
+            <div class="speed-stack">
+              <div class="speed-tile">
+                <div class="speed-label">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#107C10" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 5v14M19 12l-7 7-7-7"/>
+                  </svg>
+                  Download
+                </div>
+                <div class="speed-value">
+                  <span id="download-speed">44.2</span><span class="speed-unit">Mbps</span>
+                </div>
+              </div>
+
+              <div class="speed-tile">
+                <div class="speed-label">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#0067C0" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 19V5M5 12l7-7 7 7"/>
+                  </svg>
+                  Upload
+                </div>
+                <div class="speed-value">
+                  <span id="upload-speed">11.8</span><span class="speed-unit">Mbps</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="plan-row">
+              <div class="plan-left" id="plan-display">
+                <span>Your plan: <strong id="plan-value" style="color: var(--text-primary);">50 Mbps</strong></span>
+                <button id="edit-plan-btn" class="plan-edit-btn" type="button" title="Edit your internet plan speed" aria-label="Edit your internet plan speed">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 20h9"/>
+                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                  </svg>
+                </button>
+              </div>
+              <span id="plan-pct" style="font-size: 12px; color: var(--green); font-weight: 600;">88%</span>
+            </div>
+          </section>
+
+        </aside>
+
+        <!-- =====================================================
+             RIGHT PANE (~67% WIDTH, SCROLLABLE)
+             ===================================================== -->
+        <main class="right-pane">
+
+          <!-- 3. GENTLE WARNING BANNER (#usage-warning) -->
+          <div id="usage-warning" role="status">
+            <div class="banner-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#C27803" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0;">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="12" y1="8" x2="12" y2="12"/>
+                <line x1="12" y1="16" x2="12.01" y2="16"/>
+              </svg>
+              <span>An app is using a lot of internet (<strong>Google Chrome</strong>)</span>
+            </div>
+            <div class="banner-right">
+              <button id="banner-pause-btn" class="btn btn-sm btn-amber-soft" type="button">Pause</button>
+              <button id="banner-dismiss-btn" class="banner-dismiss" type="button" aria-label="Dismiss notice" title="Dismiss">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M18 6L6 18M6 6l12 12"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 4. APPS USING YOUR INTERNET CARD -->
+          <section class="card" aria-label="Apps using your internet">
+            <div class="card-header">
+              <h2 class="card-title">Apps using your internet</h2>
+              <button id="empty-state-toggle" class="header-link" type="button">Preview empty state</button>
+            </div>
+
+            <div id="apps-list" class="item-list">
+              <!-- Populated by JS -->
+            </div>
+
+            <div id="apps-empty-state">
+              <div class="empty-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 6L9 17l-5-5"/>
+                </svg>
+              </div>
+              <p style="font-size: 13.5px; font-weight: 600; color: var(--text-primary);">No app is using the internet right now.</p>
+              <button id="reset-apps-btn" class="header-link" type="button" style="display: none;">Restore sample apps</button>
+            </div>
+          </section>
+
+          <!-- 5. DEVICES ON YOUR WI-FI CARD -->
+          <section class="card" aria-label="Devices on your Wi-Fi">
+            <div class="card-header">
+              <h2 class="card-title">Devices on your Wi-Fi</h2>
+              <span style="font-size: 12px; color: var(--text-muted); font-weight: 500;">4 connected</span>
+            </div>
+
+            <div id="devices-list" class="item-list">
+              <!-- Populated by JS -->
+            </div>
+          </section>
+
+          <!-- 6. COLLAPSIBLE ADVANCED PANEL (#advanced-panel) -->
+          <section id="advanced-panel" aria-label="Advanced details">
+            <div class="advanced-divider">Advanced details</div>
+
+            <div class="advanced-grid">
+              <!-- Route Map -->
+              <div class="card">
+                <div class="card-header" style="margin-bottom: 2px;">
+                  <h3 class="card-title">Route map</h3>
+                  <span style="font-size: 12px; color: var(--green); font-weight: 600;">All steps fast</span>
+                </div>
+                <div class="route-stages">
+                  <div class="route-node good">
+                    <div class="route-name">Your room</div>
+                    <div class="route-ms">2 ms</div>
+                  </div>
+                  <span class="route-arrow" aria-hidden="true">→</span>
+                  <div class="route-node good">
+                    <div class="route-name">Your house</div>
+                    <div class="route-ms">4 ms</div>
+                  </div>
+                  <span class="route-arrow" aria-hidden="true">→</span>
+                  <div class="route-node">
+                    <div class="route-name">Your street</div>
+                    <div class="route-ms">13 ms</div>
+                  </div>
+                  <span class="route-arrow" aria-hidden="true">→</span>
+                  <div class="route-node">
+                    <div class="route-name">The world</div>
+                    <div class="route-ms">28 ms</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 24-Hour Delay Graph -->
+              <div class="card">
+                <div class="card-header" style="margin-bottom: 2px;">
+                  <h3 class="card-title">24-hour delay</h3>
+                  <span style="font-size: 12px; color: var(--text-muted);">Steady · Avg 26 ms</span>
+                </div>
+                <svg viewBox="0 0 300 80" width="100%" height="80" aria-label="24-hour delay line graph">
+                  <defs>
+                    <linearGradient id="fluentBlueGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#0067C0" stop-opacity="0.18"/>
+                      <stop offset="100%" stop-color="#0067C0" stop-opacity="0.0"/>
+                    </linearGradient>
+                  </defs>
+                  <line x1="8" y1="18" x2="292" y2="18" stroke="#E5E7EB" stroke-dasharray="3 3" stroke-width="1"/>
+                  <line x1="8" y1="40" x2="292" y2="40" stroke="#E5E7EB" stroke-dasharray="3 3" stroke-width="1"/>
+                  <line x1="8" y1="60" x2="292" y2="60" stroke="#D1D5DB" stroke-width="1"/>
+
+                  <path d="M8,44 L44,42 L80,45 L116,41 L152,39 L188,37 L224,40 L260,36 L292,38 L292,60 L8,60 Z" fill="url(#fluentBlueGrad)"/>
+                  <path d="M8,44 L44,42 L80,45 L116,41 L152,39 L188,37 L224,40 L260,36 L292,38" fill="none" stroke="#0067C0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                  <circle cx="292" cy="38" r="3.5" fill="#107C10" stroke="#FFFFFF" stroke-width="1.6"/>
+
+                  <text x="8" y="75" fill="#737373" font-size="9.5" font-family="Segoe UI, system-ui, sans-serif">12a</text>
+                  <text x="80" y="75" fill="#737373" font-size="9.5" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif">6a</text>
+                  <text x="152" y="75" fill="#737373" font-size="9.5" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif">12p</text>
+                  <text x="224" y="75" fill="#737373" font-size="9.5" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif">6p</text>
+                  <text x="292" y="75" fill="#1A1A1A" font-size="9.5" font-weight="600" text-anchor="end" font-family="Segoe UI, system-ui, sans-serif">Now</text>
+                </svg>
+              </div>
+
+              <!-- Wi-Fi Signal Details -->
+              <div class="card">
+                <h3 class="card-title">Wi-Fi signal details</h3>
+                <div class="wifi-summary-pill">
+                  Strong signal • 5 GHz • Channel 36
+                </div>
+              </div>
+
+              <!-- ISP Report -->
+              <div class="card isp-card">
+                <div>
+                  <h3 class="card-title">ISP report</h3>
+                  <p style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">Plain summary of your speeds and route times.</p>
+                </div>
+                <div>
+                  <button id="isp-report-btn" class="btn btn-blue" type="button">ISP report</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+        </main>
+      </div>
+
+      <!-- Subtle bottom-right sample data note -->
+      <span class="window-corner-note">sample data</span>
+
+      <!-- Non-blocking in-app toast -->
+      <div id="app-toast" class="in-app-toast" role="status" aria-live="polite"></div>
+
+      <!-- Simple Inline Modal for Internet Company Report -->
+      <div id="report-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
+        <div class="modal-dialog">
+          <div class="modal-head">
+            <h3 id="report-modal-title" class="modal-title">Report for your internet company</h3>
+            <button id="close-report-x" class="win-ctrl-btn" type="button" aria-label="Close">
+              <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+          <p style="font-size: 13px; color: var(--text-secondary);">
+            Here is a plain summary you can save or share with customer support:
+          </p>
+          <div id="report-text-box" class="report-box"></div>
+          <div class="modal-footer">
+            <button id="copy-report-btn" class="btn" type="button">Copy summary</button>
+            <button id="save-report-btn" class="btn btn-blue" type="button">Save as file</button>
+            <button id="close-report-btn" class="btn" type="button">Done</button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <script>
+    /* =========================================================
+       SAMPLE DATA & STATE
+       ========================================================= */
+    const DEFAULT_APPS = [
+      {
+        id: "chrome",
+        name: "Google Chrome",
+        down: 18.4,
+        up: 0.8,
+        paused: false,
+        icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0067C0" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2"/><line x1="12" y1="8.8" x2="20.4" y2="8.8"/><line x1="9.2" y1="13.6" x2="5" y2="6.3"/><line x1="14.8" y1="13.6" x2="10.6" y2="20.8"/></svg>`
+      },
+      {
+        id: "onedrive",
+        name: "OneDrive",
+        down: 0.0,
+        up: 0.0,
+        prevDown: 3.6,
+        prevUp: 1.9,
+        paused: true, // Paused by default
+        icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#525252" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H7a4 4 0 0 1-.5-7.97A5.5 5.5 0 0 1 17 9.5a3.5 3.5 0 0 1 .5 9.5Z"/></svg>`
+      },
+      {
+        id: "spotify",
+        name: "Spotify",
+        down: 1.2,
+        up: 0.1,
+        paused: false,
+        icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#107C10" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 10.2c2.5-.8 5.6-.6 8 .6"/><path d="M8.7 13.1c2-.6 4.4-.4 6.3.5"/><path d="M9.5 15.8c1.5-.4 3.3-.3 4.7.4"/></svg>`
+      }
+    ];
+
+    const state = {
+      optimized: false,
+      testingSpeed: false,
+      planMbps: 50,
+      downloadMbps: 44.2,
+      uploadMbps: 11.8,
+      emptyStatePreview: false,
+      apps: DEFAULT_APPS.map(a => ({ ...a })),
+      devices: [
+        {
+          id: "this-pc",
+          name: "This PC",
+          isThisPc: true,
+          blocked: false,
+          icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0067C0" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>`
+        },
+        {
+          id: "ali-phone",
+          name: "Ali's Phone",
+          isThisPc: false,
+          blocked: false,
+          icon: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#525252" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>`
+        },
+        {
+          id: "living-tv",
+          name: "Living Room TV",
+          isThisPc: false,
+          blocked: false,
+          icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#525252" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg>`
+        },
+        {
+          id: "sara-laptop",
+          name: "Sara's Laptop",
+          isThisPc: false,
+          blocked: false,
+          icon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#525252" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="11" rx="1.8"/><path d="M2 19h20"/></svg>`
+        }
+      ]
+    };
+
+    /* =========================================================
+       TOAST & PLAN PERCENTAGE HELPERS
+       ========================================================= */
+    let toastTimer = null;
+    function showToast(message) {
+      const toast = document.getElementById("app-toast");
+      toast.textContent = message;
+      toast.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove("show"), 2700);
+    }
+
+    function updatePlanPct() {
+      const pct = Math.min(100, Math.round((state.downloadMbps / Math.max(1, state.planMbps)) * 100));
+      const el = document.getElementById("plan-pct");
+      if (el) el.textContent = `${pct}%`;
+    }
+
+    /* =========================================================
+       RENDER APPS LIST (#apps-list)
+       ========================================================= */
+    function renderApps() {
+      const listEl = document.getElementById("apps-list");
+      const emptyEl = document.getElementById("apps-empty-state");
+      const resetBtn = document.getElementById("reset-apps-btn");
+      const showEmpty = state.emptyStatePreview || state.apps.length === 0;
+
+      if (showEmpty) {
+        listEl.style.display = "none";
+        emptyEl.classList.add("visible");
+        resetBtn.style.display = state.apps.length === 0 ? "inline-block" : "none";
+        return;
+      }
+
+      listEl.style.display = "flex";
+      emptyEl.classList.remove("visible");
+
+      listEl.innerHTML = state.apps.map(app => {
+        const speedText = app.paused
+          ? `0.0 Mbps down · 0.0 Mbps up`
+          : `${app.down.toFixed(1)} Mbps down · ${app.up.toFixed(1)} Mbps up`;
+
+        return `
+          <div class="list-row ${app.paused ? "is-paused" : ""}" data-app-id="${app.id}">
+            <div class="row-left">
+              <div class="row-icon" aria-hidden="true">${app.icon}</div>
+              <div class="row-info">
+                <div class="row-name">
+                  <span>${app.name}</span>
+                  ${app.paused ? `<span class="badge badge-paused">Internet paused</span>` : ""}
+                </div>
+                <div class="row-meta">${speedText}</div>
+              </div>
+            </div>
+            <div class="row-actions">
+              <button
+                class="btn btn-sm ${app.paused ? "btn-blue-soft" : ""}"
+                type="button"
+                data-action="toggle-pause"
+                data-id="${app.id}"
+              >
+                ${app.paused ? "Resume" : "Pause"}
+              </button>
+              <button
+                class="btn btn-sm btn-danger-hover"
+                type="button"
+                data-action="stop-app"
+                data-id="${app.id}"
+              >
+                Stop
+              </button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    /* =========================================================
+       RENDER DEVICES LIST (#devices-list)
+       ========================================================= */
+    function renderDevices() {
+      const listEl = document.getElementById("devices-list");
+      listEl.innerHTML = state.devices.map(dev => {
+        const statusMarkup = dev.blocked
+          ? `<span class="badge badge-blocked">Blocked</span>`
+          : `<span class="status-dot"></span><span>Online</span>`;
+
+        const actionMarkup = dev.isThisPc
+          ? `<span class="badge badge-this-device">This device</span>`
+          : `<button
+               class="btn btn-sm ${dev.blocked ? "btn-blocked" : "btn-danger-hover"}"
+               type="button"
+               data-action="toggle-block"
+               data-id="${dev.id}"
+             >
+               ${dev.blocked ? "Unblock" : "Block"}
+             </button>`;
+
+        return `
+          <div class="list-row ${dev.blocked ? "is-blocked" : ""}" data-device-id="${dev.id}">
+            <div class="row-left">
+              <div class="row-icon" aria-hidden="true">${dev.icon}</div>
+              <div class="row-info">
+                <div class="row-name">${dev.name}</div>
+                <div class="row-meta">${statusMarkup}</div>
+              </div>
+            </div>
+            <div class="row-actions">${actionMarkup}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    /* =========================================================
+       INTERACTIVE EVENT HANDLERS
+       ========================================================= */
+    // Apps Pause / Resume & Stop
+    document.getElementById("apps-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-action]");
+      if (!btn) return;
+      const app = state.apps.find(a => a.id === btn.dataset.id);
+      if (!app) return;
+
+      if (btn.dataset.action === "toggle-pause") {
+        app.paused = !app.paused;
+        if (app.paused) {
+          app.prevDown = app.down || app.prevDown || 1.4;
+          app.prevUp = app.up || app.prevUp || 0.2;
+          app.down = 0;
+          app.up = 0;
+          if (app.id === "chrome") {
+            document.getElementById("usage-warning").classList.add("hidden");
+          }
+          showToast(`${app.name}'s internet is paused. The app stays open.`);
+        } else {
+          app.down = app.prevDown || 1.4;
+          app.up = app.prevUp || 0.2;
+          showToast(`${app.name} can use the internet again.`);
+        }
+        renderApps();
+      }
+
+      if (btn.dataset.action === "stop-app") {
+        state.apps = state.apps.filter(a => a.id !== app.id);
+        if (app.id === "chrome") {
+          document.getElementById("usage-warning").classList.add("hidden");
+        }
+        renderApps();
+        showToast(`Closed ${app.name}.`);
+      }
+    });
+
+    // Empty state toggle & restore
+    const emptyToggleBtn = document.getElementById("empty-state-toggle");
+    emptyToggleBtn.addEventListener("click", () => {
+      state.emptyStatePreview = !state.emptyStatePreview;
+      emptyToggleBtn.textContent = state.emptyStatePreview ? "Show active apps" : "Preview empty state";
+      renderApps();
+    });
+
+    document.getElementById("reset-apps-btn").addEventListener("click", () => {
+      state.apps = DEFAULT_APPS.map(a => ({ ...a }));
+      state.emptyStatePreview = false;
+      emptyToggleBtn.textContent = "Preview empty state";
+      document.getElementById("usage-warning").classList.remove("hidden");
+      renderApps();
+      showToast("Restored sample apps.");
+    });
+
+    // Gentle Warning Banner Pause & Dismiss
+    document.getElementById("banner-pause-btn").addEventListener("click", () => {
+      const chrome = state.apps.find(a => a.id === "chrome");
+      if (chrome && !chrome.paused) {
+        chrome.paused = true;
+        chrome.prevDown = chrome.down;
+        chrome.prevUp = chrome.up;
+        chrome.down = 0;
+        chrome.up = 0;
+        renderApps();
+      }
+      document.getElementById("usage-warning").classList.add("hidden");
+      showToast("Google Chrome's internet is paused.");
+    });
+
+    document.getElementById("banner-dismiss-btn").addEventListener("click", () => {
+      document.getElementById("usage-warning").classList.add("hidden");
+    });
+
+    // Devices Block / Unblock
+    document.getElementById("devices-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-action='toggle-block']");
+      if (!btn) return;
+      const dev = state.devices.find(d => d.id === btn.dataset.id);
+      if (!dev) return;
+      dev.blocked = !dev.blocked;
+      renderDevices();
+      showToast(dev.blocked
+        ? `${dev.name} is blocked from your Wi-Fi.`
+        : `${dev.name} is allowed back on your Wi-Fi.`);
+    });
+
+    // Optimize toggle
+    const optimizeBtn = document.getElementById("optimize-btn");
+    optimizeBtn.addEventListener("click", () => {
+      state.optimized = !state.optimized;
+      optimizeBtn.classList.toggle("btn-blue-soft", state.optimized);
+      optimizeBtn.querySelector("span").textContent = state.optimized ? "Optimized · Undo" : "Optimize";
+      showToast(state.optimized
+        ? "Browsing priority turned on. You can undo anytime."
+        : "Back to normal settings.");
+    });
+
+    // Update available button
+    document.getElementById("update-btn").addEventListener("click", () => {
+      showToast("Downloading NetGuardian v2.7.0 in the background...");
+    });
+
+    // Animated Speed test
+    const speedBtn = document.getElementById("speedtest-btn");
+    const dlEl = document.getElementById("download-speed");
+    const ulEl = document.getElementById("upload-speed");
+    const liveTag = document.getElementById("speed-live-tag");
+
+    speedBtn.addEventListener("click", () => {
+      if (state.testingSpeed) return;
+      state.testingSpeed = true;
+      speedBtn.querySelector("span").textContent = "Testing...";
+      dlEl.classList.add("testing-pulse");
+      ulEl.classList.add("testing-pulse");
+      liveTag.innerHTML = `<span class="status-dot" style="background: var(--blue);"></span><span style="color: var(--blue);">Testing</span>`;
+
+      const samples = [
+        [27.8, 7.4],
+        [41.5, 10.9],
+        [46.1, 12.2],
+        [44.2, 11.8]
+      ];
+      let idx = 0;
+      const iv = setInterval(() => {
+        state.downloadMbps = samples[idx][0];
+        state.uploadMbps = samples[idx][1];
+        dlEl.textContent = state.downloadMbps.toFixed(1);
+        ulEl.textContent = state.uploadMbps.toFixed(1);
+        idx++;
+        if (idx >= samples.length) {
+          clearInterval(iv);
+          state.testingSpeed = false;
+          speedBtn.querySelector("span").textContent = "Speed test";
+          dlEl.classList.remove("testing-pulse");
+          ulEl.classList.remove("testing-pulse");
+          liveTag.innerHTML = `<span class="status-dot"></span> Live`;
+          updatePlanPct();
+          showToast("Speed test finished: 44.2 Mbps down / 11.8 Mbps up.");
+        }
+      }, 350);
+    });
+
+    // Verdict "Why?" toggle
+    const whyToggle = document.getElementById("why-toggle");
+    const whyBox = document.getElementById("why-box");
+    whyToggle.addEventListener("click", () => {
+      const open = whyBox.classList.toggle("open");
+      whyToggle.setAttribute("aria-expanded", String(open));
+    });
+
+    // Inline Edit Plan Speed
+    const planDisplay = document.getElementById("plan-display");
+    function bindPlanEdit() {
+      const editBtn = document.getElementById("edit-plan-btn");
+      if (!editBtn) return;
+      editBtn.addEventListener("click", () => {
+        planDisplay.innerHTML = `
+          <span>Your plan:</span>
+          <input id="plan-input" class="plan-input" type="number" min="1" max="10000" value="${state.planMbps}" aria-label="Plan speed in Mbps" />
+          <span>Mbps</span>
+          <button id="save-plan-btn" class="btn btn-sm btn-blue" type="button">Save</button>
+        `;
+        const input = document.getElementById("plan-input");
+        input.focus();
+        input.select();
+
+        const save = () => {
+          const val = parseInt(input.value, 10);
+          if (!isNaN(val) && val > 0) state.planMbps = val;
+          planDisplay.innerHTML = `
+            <span>Your plan: <strong id="plan-value" style="color: var(--text-primary);">${state.planMbps} Mbps</strong></span>
+            <button id="edit-plan-btn" class="plan-edit-btn" type="button" title="Edit your internet plan speed" aria-label="Edit your internet plan speed">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20h9"/>
+                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+              </svg>
+            </button>
+          `;
+          bindPlanEdit();
+          updatePlanPct();
+          showToast(`Plan updated to ${state.planMbps} Mbps.`);
+        };
+
+        document.getElementById("save-plan-btn").addEventListener("click", save);
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
+      });
+    }
+    bindPlanEdit();
+
+    // Advanced switch toggle
+    const advSwitch = document.getElementById("advanced-switch");
+    const advPanel = document.getElementById("advanced-panel");
+    advSwitch.addEventListener("change", () => {
+      advPanel.classList.toggle("visible", advSwitch.checked);
+      if (advSwitch.checked) {
+        setTimeout(() => advPanel.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60);
+      }
+    });
+
+    // Inline Report Modal
+    const reportModal = document.getElementById("report-modal");
+    const reportTextBox = document.getElementById("report-text-box");
+
+    function getReportSummary() {
+      return `NetGuardian Connection Summary (Sample Data)\n` +
+        `• Status: Everything looks healthy\n` +
+        `• Live Speed: ${state.downloadMbps.toFixed(1)} Mbps down / ${state.uploadMbps.toFixed(1)} Mbps up (Plan: ${state.planMbps} Mbps)\n` +
+        `• Route Times: Your room 2 ms → Your house 4 ms → Your street 13 ms → The world 28 ms\n` +
+        `• Wi-Fi: Strong signal • 5 GHz • Channel 36`;
+    }
+
+    function openReportModal() {
+      reportTextBox.textContent = getReportSummary();
+      reportModal.classList.add("open");
+    }
+
+    function closeReportModal() {
+      reportModal.classList.remove("open");
+    }
+
+    document.getElementById("verdict-report-btn").addEventListener("click", openReportModal);
+    document.getElementById("isp-report-btn").addEventListener("click", openReportModal);
+    document.getElementById("close-report-x").addEventListener("click", closeReportModal);
+    document.getElementById("close-report-btn").addEventListener("click", closeReportModal);
+    reportModal.addEventListener("click", (e) => {
+      if (e.target === reportModal) closeReportModal();
+    });
+
+    document.getElementById("copy-report-btn").addEventListener("click", () => {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = getReportSummary();
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        showToast("Report summary copied to clipboard.");
+      } catch (err) {
+        showToast("Could not copy automatically — please select and copy the text.");
+      }
+    });
+
+    document.getElementById("save-report-btn").addEventListener("click", () => {
+      closeReportModal();
+      showToast("Saved NetGuardian-ISP-Report.pdf to your Desktop.");
+    });
+
+    // Floating Window Size Switcher (1040x660 | 880x560 | Fit)
+    const appWin = document.getElementById("netguardian-window");
+    const btnDefault = document.getElementById("size-default-btn");
+    const btnCompact = document.getElementById("size-compact-btn");
+    const btnFit = document.getElementById("size-fit-btn");
+
+    function setWindowSize(mode) {
+      appWin.classList.remove("compact", "fit-mode");
+      btnDefault.classList.remove("active");
+      btnCompact.classList.remove("active");
+      btnFit.classList.remove("active");
+
+      if (mode === "compact") {
+        appWin.classList.add("compact");
+        btnCompact.classList.add("active");
+      } else if (mode === "fit") {
+        appWin.classList.add("fit-mode");
+        btnFit.classList.add("active");
+      } else {
+        btnDefault.classList.add("active");
+      }
+    }
+
+    btnDefault.addEventListener("click", () => setWindowSize("default"));
+    btnCompact.addEventListener("click", () => setWindowSize("compact"));
+    btnFit.addEventListener("click", () => setWindowSize("fit"));
+
+    // Initial render
+    renderApps();
+    renderDevices();
+    updatePlanPct();
+  </script>
+</body>
+</html>
