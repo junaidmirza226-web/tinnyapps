@@ -25,6 +25,8 @@ import ctypes
 from ctypes import wintypes
 from typing import Dict, Any, Optional, List, Tuple
 
+from core.rate_calibration import to_bytes_per_second
+
 def _load_win_dlls():
     """
     Load Win32 DLLs lazily so importing this module never crashes on a
@@ -188,13 +190,111 @@ class DeviceBandwidthMeter:
     # ------------------------------------------------------------------ #
     #  Tier 1 hook: router-side statistics (opt-in, needs credentials)
     # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------ #
+    #  Local adapter octets (used to CALIBRATE router-reported units)
+    # ------------------------------------------------------------------ #
+    def sample_local_octets(self) -> Optional[Tuple[float, int, int]]:
+        """
+        Returns (timestamp, InOctets, OutOctets) for the active adapter, or None.
+
+        This exists for one reason: to measure what a router's undocumented
+        speed unit actually means, by comparing its figure for THIS PC with the
+        real octets this PC's network card moved over the same interval. Both
+        numbers are hardware facts, so the ratio is a measurement, not a guess.
+        """
+        if not iphlpapi:
+            return None
+
+        class _MIB_IF_ROW2(ctypes.Structure):
+            _fields_ = [
+                ("InterfaceLuid", ctypes.c_uint64),
+                ("InterfaceIndex", wintypes.DWORD),
+                ("InterfaceGuid", ctypes.c_byte * 16),
+                ("Alias", wintypes.WCHAR * 257),
+                ("Description", wintypes.WCHAR * 257),
+                ("PhysicalAddressLength", wintypes.DWORD),
+                ("PhysicalAddress", ctypes.c_byte * 32),
+                ("PermanentPhysicalAddress", ctypes.c_byte * 32),
+                ("Mtu", wintypes.DWORD),
+                ("Type", wintypes.DWORD),
+                ("TunnelType", ctypes.c_int),
+                ("MediaType", ctypes.c_int),
+                ("PhysicalMediumType", ctypes.c_int),
+                ("AccessType", ctypes.c_int),
+                ("DirectionType", ctypes.c_int),
+                ("InterfaceAndOperStatusFlags", ctypes.c_byte),
+                ("OperStatus", ctypes.c_int),
+                ("AdminStatus", ctypes.c_int),
+                ("MediaConnectState", ctypes.c_int),
+                ("NetworkGuid", ctypes.c_byte * 16),
+                ("ConnectionType", ctypes.c_int),
+                ("TransmitLinkSpeed", ctypes.c_uint64),
+                ("ReceiveLinkSpeed", ctypes.c_uint64),
+                ("InOctets", ctypes.c_uint64),
+                ("InUcastPkts", ctypes.c_uint64),
+                ("InNUcastPkts", ctypes.c_uint64),
+                ("InDiscards", ctypes.c_uint64),
+                ("InErrors", ctypes.c_uint64),
+                ("InUnknownProtos", ctypes.c_uint64),
+                ("InUcastOctets", ctypes.c_uint64),
+                ("InMulticastOctets", ctypes.c_uint64),
+                ("InBroadcastOctets", ctypes.c_uint64),
+                ("OutOctets", ctypes.c_uint64),
+                ("OutUcastPkts", ctypes.c_uint64),
+                ("OutNUcastPkts", ctypes.c_uint64),
+                ("OutDiscards", ctypes.c_uint64),
+                ("OutErrors", ctypes.c_uint64),
+                ("OutUcastOctets", ctypes.c_uint64),
+                ("OutMulticastOctets", ctypes.c_uint64),
+                ("OutBroadcastOctets", ctypes.c_uint64),
+                ("OutQLen", ctypes.c_uint64),
+            ]
+
+        class _MIB_IF_TABLE2(ctypes.Structure):
+            _fields_ = [("NumEntries", wintypes.ULONG), ("Table", _MIB_IF_ROW2 * 1)]
+
+        p_table = ctypes.POINTER(_MIB_IF_TABLE2)()
+        try:
+            if iphlpapi.GetIfTable2(ctypes.byref(p_table)) != 0 or not p_table:
+                return None
+        except Exception:
+            return None
+
+        try:
+            best: Optional[Tuple[float, int, int]] = None
+            rows = ctypes.cast(ctypes.addressof(p_table.contents.Table),
+                               ctypes.POINTER(_MIB_IF_ROW2))
+            for i in range(p_table.contents.NumEntries):
+                row = rows[i]
+                desc = str(row.Description).lower()
+                # Loopback / virtual / filtered adapters never carry LAN traffic.
+                if any(x in desc for x in ("filter", "scheduler", "wfp", "lightweight",
+                                           "virtual wifi", "native wifi", "loopback")):
+                    continue
+                if row.Type not in (6, 71) or row.OperStatus != 1:
+                    continue
+                total = int(row.InOctets) + int(row.OutOctets)
+                if best is None or total > (best[1] + best[2]):
+                    best = (time.perf_counter(), int(row.InOctets), int(row.OutOctets))
+            return best
+        finally:
+            try:
+                iphlpapi.FreeMibTable(p_table)
+            except Exception:
+                pass
+
     def sample_router(self, gateway_ip: str = "", cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
         """
         Tier 1: real router-side per-host counters.
 
         Only returns entries the router actually reported. Routers that expose a
-        client list but no byte counters (most Tenda firmware) contribute nothing
-        here, so those devices keep rendering as 'unavailable' rather than 0.
+        client list but no byte counters contribute nothing here, so those
+        devices keep rendering as 'unavailable' rather than 0.
+
+        Sprint 10a: Tenda reports a raw per-client figure whose UNIT is
+        undocumented. It is converted to bytes/s only with a CONFIRMED
+        calibration factor. Without one this returns nothing, so no number can
+        appear that was not first measured.
         """
         if not gateway_ip:
             return {}
@@ -209,10 +309,42 @@ class DeviceBandwidthMeter:
                 result = client.get_devices_tenda()
             else:
                 return {}
-            if not result.get("ok") or not result.get("has_counters"):
+            if not result.get("ok"):
                 return {}
 
-            out: Dict[str, Dict[str, Any]] = {}
+            # Tenda: the unit is measured, never assumed (Sprint 10a).
+            # This runs BEFORE the has_counters guard on purpose - Tenda reports
+            # has_counters=False precisely because its unit is unproven, and a
+            # confirmed calibration is what converts that into a real rate.
+            if result.get("rate_unit") == "unconfirmed":
+                factor = self._confirmed_factor(gateway_ip, cfg)
+                if factor is None:
+                    return {}      # no unit proven yet -> no figure at all
+                out: Dict[str, Dict[str, Any]] = {}
+                for dev in result.get("devices", []):
+                    ip = dev.get("ip")
+                    if not ip:
+                        continue
+                    dl = dev.get("dl_bps")
+                    ul = dev.get("ul_bps")
+                    if dl is None:
+                        dl = to_bytes_per_second(dev.get("dl_value"), factor)
+                    if ul is None:
+                        ul = to_bytes_per_second(dev.get("ul_value"), factor)
+                    if dl is None and ul is None:
+                        continue
+                    out[ip] = {
+                        "dl_bps": dl if dl is not None else None,
+                        "ul_bps": ul if ul is not None else None,
+                        "source": "router",
+                        "confidence": "measured",
+                        "unit_confirmed": True,
+                    }
+                return out
+
+            if not result.get("has_counters"):
+                return {}
+            out = {}
             for dev in result.get("devices", []):
                 ip = dev.get("ip")
                 if not ip:
@@ -229,6 +361,26 @@ class DeviceBandwidthMeter:
             return out
         except Exception:
             return {}
+
+    @staticmethod
+    def _confirmed_factor(gateway_ip: str,
+                          cfg: Optional[Dict[str, Any]] = None) -> Optional[float]:
+        """Returns the MEASURED bytes-per-unit factor, or None when unconfirmed."""
+        try:
+            from core.config import get_rate_calibration
+            entry = get_rate_calibration(gateway_ip)
+        except Exception:
+            entry = {}
+        if not entry:
+            # Callers that pass a raw config dict (tests, previews) may carry it.
+            entry = ((cfg or {}).get("rate_calibration") or {}).get(gateway_ip) or {}
+        try:
+            factor = float(entry.get("factor") or 0)
+        except Exception:
+            return None
+        if factor <= 0 or not entry.get("unit"):
+            return None
+        return factor
 
     # ------------------------------------------------------------------ #
     #  Merged view used by the UI

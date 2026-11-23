@@ -353,5 +353,32 @@ link = renderDeviceLink({ link_rx_mbps: 300 });
 t(link.includes("300 Mbps") && !link.includes("dBm"),
   "rate without signal still renders (partial data)");
 
+// ===================================================================
+// Sprint 10a: router reports a speed but its unit is unconfirmed
+// ===================================================================
+console.log("\n=== PENDING SPEED UNIT (Sprint 10a) ===\n");
+
+eval([grab("renderRatePending")].join("\n"));
+
+let pend = renderRatePending({ rate_unit_pending: true });
+t(pend.includes("↓ ? "), "an unconfirmed unit renders a question mark", pend);
+t(pend.includes("↑ ? "), "on both directions");
+t(!/\d+(\.\d+)?\s*(KB|MB|B)\/s/.test(pend),
+  "no plausible-looking byte rate is ever rendered while the unit is unknown");
+t(pend.includes("Measure"), "the row offers the one-time measurement");
+
+t(renderRatePending({ rate_unit_pending: false }) === "",
+  "a confirmed router renders nothing here (the real rate takes over)");
+t(renderRatePending({}) === "", "absent flag renders nothing");
+
+const js2 = fs.readFileSync(path.join(ROOT, "ui", "netguardian.js"), "utf8");
+t(js2.includes("async function refreshSpeedCheckStatus"),
+  "the app asks the backend whether a check is actually needed");
+t(js2.includes("get_speed_check_status"), "using the real bridge method");
+t(js2.includes("run_speed_check"), "and runs the real check method");
+const html2 = fs.readFileSync(path.join(ROOT, "ui", "netguardian.html"), "utf8");
+t(html2.includes('id="speed-check-status"'),
+  "the banner has a real DOM id (no orphan reference)");
+
 console.log("\n" + (ok ? "ALL UI CHECKS PASSED" : "SOME CHECKS FAILED"));
 process.exit(ok ? 0 : 1);

@@ -61,6 +61,10 @@ function initNetGuardian() {
   setTimeout(() => refreshDhcpNameStatus(), 6000);   // DHCP fetch is async
   setInterval(() => refreshDhcpNameStatus(), 10000);
 
+  // Sprint 10a: offer the one-time speed-unit check when it is actually needed
+  refreshSpeedCheckStatus();
+  setTimeout(() => refreshSpeedCheckStatus(), 8000);
+
   // Sprint 5: 24h sparkline + overnight health check
   refreshSparkline();
   setTimeout(() => refreshSparkline(), 5000);   // catch the first recorded sample
@@ -640,6 +644,7 @@ async function loadInitialDevices(sweepNow = false) {
             <span class="device-sub">${escapeHtml(d.model || "")}</span>
             <span class="device-sub-meta">${escapeHtml(d.ip)} • ${escapeHtml(d.mac)}${renderDiscoveryBadge(d)}</span>
             ${renderLiveRate(d)}
+            ${renderRatePending(d)}
             ${renderDeviceLink(d)}
           </div>
         </div>
@@ -753,6 +758,14 @@ function renderLiveRate(d) {
   return "";
 }
 
+// Sprint 10a: this router DOES measure per-device traffic, but its unit is
+// undocumented. Until the one-time check proves the unit, the honest answer is
+// "we can see it but cannot state it yet" - never a number we have not measured.
+function renderRatePending(d) {
+  if (!d.rate_unit_pending) return "";
+  return `<span class="device-rate device-rate-pending" title="Your router reports this device's live speed, but the unit is not confirmed yet. Run the one-time speed check so the number can be shown accurately.">↓ ? &nbsp; ↑ ? <button class="btn-link-inline" onclick="startSpeedCheck()">Measure</button></span>`;
+}
+
 // Sprint 9: the ONT reports each device's live Wi-Fi LINK rate, signal and
 // association uptime. A link rate is not a byte rate - 866.7 Mbps is the
 // negotiated radio speed, not how much data is moving - so it is labelled
@@ -779,6 +792,49 @@ function renderDeviceLink(d) {
     parts.push(`<span class="device-rssi" title="Signal strength at the router: ${Math.round(rssi)} dBm">${bars} ${Math.round(rssi)} dBm</span>`);
   }
   return `<span class="device-link-block">${parts.join(" ")}</span>`;
+}
+
+// Runs the one-time speed check. It asks the user to keep using the network,
+// because the measurement is their real traffic compared with the router's own
+// figure - generating traffic ourselves would be a synthetic proxy.
+window.startSpeedCheck = async function() {
+  if (!window.pywebview?.api?.run_speed_check) return;
+  const box = document.getElementById("speed-check-status");
+  const say = (msg, cls) => {
+    if (!box) return;
+    box.className = "dhcp-status " + (cls || "");
+    box.innerText = msg;
+  };
+
+  say("⏳ Measuring your router's speed unit… keep using the internet normally " +
+      "for 20 seconds.", "warn");
+  try {
+    const res = await window.pywebview.api.run_speed_check();
+    say(res.confirmed ? `✅ ${res.message}` : `Not confirmed yet: ${res.message}`,
+        res.confirmed ? "ok" : "warn");
+    if (res.confirmed) {
+      await refreshDhcpNameStatus();
+      loadInitialDevices(false);
+    }
+  } catch (e) {
+    say("The speed check could not finish.", "warn");
+  }
+};
+
+// Shows the one-time-check prompt only when the router measures per-device
+// traffic but its unit is unconfirmed. Silent otherwise.
+async function refreshSpeedCheckStatus() {
+  const box = document.getElementById("speed-check-status");
+  if (!box || !window.pywebview?.api?.get_speed_check_status) return;
+  try {
+    const info = await window.pywebview.api.get_speed_check_status();
+    if (!info.needs_check) { box.className = "dhcp-status hidden"; return; }
+    box.className = "dhcp-status warn";
+    box.innerHTML = `⚡ ${escapeHtml(info.reason)} ` +
+      `<button class="btn-link-inline" onclick="startSpeedCheck()">Run the 20-second check</button>`;
+  } catch (e) {
+    box.className = "dhcp-status hidden";
+  }
 }
 
 // Modal Handlers for Device Tagging

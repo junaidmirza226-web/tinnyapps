@@ -182,10 +182,14 @@ def test_sprint6_router_names():
     # -- ledger advertises DHCP support ------------------------------------
     for vendor in ("huawei", "tenda"):
         assert ADAPTER_STATUS[vendor]["dhcp_names"] is True
-    # Huawei was probed on a real HS8145C5 in Sprint 9; Tenda has not been.
+    # Huawei was probed on a real HS8145C5 in Sprint 9. Tenda reports live
+    # per-client speeds (Sprint 10a) but its UNIT is unmeasured, so the adapter
+    # still cannot be called verified.
     assert ADAPTER_STATUS["huawei"]["verified"] is True
     assert ADAPTER_STATUS["tenda"]["verified"] is False, \
         "Tenda must stay unverified until it is tested on real hardware"
+    assert ADAPTER_STATUS["tenda"]["per_device_counters_verified"] is False, \
+        "Tenda counters must not be called verified before the unit is measured"
     print("  ✅ Adapter ledger accurate (Huawei verified, Tenda not yet)")
 
     # -- DHCP cache degrades safely ---------------------------------------
@@ -411,6 +415,8 @@ def test_sprint9_huawei_live():
     assert h["per_device_counters"] is False, \
         "link rates are not byte counters - must stay honest"
     assert ADAPTER_STATUS["tenda"]["verified"] is False
+    assert ADAPTER_STATUS["tenda"]["per_device_counters_verified"] is False, \
+        "Tenda speed unit is unmeasured - the ledger must say so"
     print("  OK ledger: Huawei verified for names/rates, byte counters honestly False")
 
     js = open(os.path.join(WORKSPACE, "ui", "netguardian.js"), encoding="utf-8").read()
@@ -418,6 +424,68 @@ def test_sprint9_huawei_live():
     assert "Negotiated Wi-Fi link rate" in js, \
         "a link rate must be labelled as such, not as KB/s"
     print("  OK link rate labelled distinctly from byte throughput")
+
+
+def test_sprint10a_tenda_speeds():
+    log_pass("9. Sprint 10a: Tenda per-device speeds with a MEASURED unit")
+    from core import rate_calibration as _rc
+
+    # The central honesty rule: an unproven unit can never yield a number.
+    assert _rc.to_bytes_per_second(512, None) is None
+    assert _rc.to_bytes_per_second(512, 0) is None
+    assert _rc.to_bytes_per_second(512, 1024) == 524288.0
+    print("  OK a router figure only becomes bytes/s with a confirmed factor")
+
+    cal = _rc.RateCalibration()
+    for _ in range(4):
+        cal.add_sample(512, 524288)
+    verdict = cal.result()
+    assert verdict["confirmed"] is True, verdict
+    assert verdict["factor"] == 1024.0, verdict
+    print("  OK the unit is measured from router figure vs real adapter octets")
+
+    noisy = _rc.RateCalibration()
+    for raw, measured in [(1000, 1_000_000), (1000, 1_024_000),
+                          (1_000_000, 1_000_000), (500, 1_000_000), (500, 2_000_000)]:
+        noisy.add_sample(raw, measured)
+    assert noisy.result()["confirmed"] is False
+    assert noisy.result()["factor"] is None
+    print("  OK disagreeing samples confirm nothing (no averaged guess)")
+
+    quiet = _rc.RateCalibration()
+    assert quiet.add_sample(100, 0) is False
+    assert quiet.add_sample(0, 900_000) is False
+    assert quiet.add_sample(None, 900_000) is False
+    assert len(quiet.samples) == 0
+    print("  OK quiet/absent seconds never vote on the unit")
+
+    from core.router_client import RouterClient as _RC
+    # The Tenda reader must not claim byte counters before measurement.
+    assert hasattr(_RC, "get_tenda_online_clients")
+    src = open(os.path.join(WORKSPACE, "core", "router_client.py"),
+               encoding="utf-8").read()
+    assert "rate_unit" in src and "unconfirmed" in src
+    assert '"/goform/getOnlineList"' in src, "must poll the endpoint that carries speeds"
+    assert "deviceId" in src, "must read the AC10 field name"
+    print("  OK Tenda reader polls /goform/getOnlineList and flags unconfirmed units")
+
+    js = open(os.path.join(WORKSPACE, "ui", "netguardian.js"), encoding="utf-8").read()
+    assert "renderRatePending" in js
+    assert "↓ ? " in js, "an unconfirmed unit must render as '?', never a number"
+    html = open(os.path.join(WORKSPACE, "ui", "netguardian.html"),
+                encoding="utf-8").read()
+    assert 'id="speed-check-status"' in html
+    print("  OK UI shows '?' plus a one-time check, never a guessed figure")
+
+    app_src = open(os.path.join(WORKSPACE, "app.py"), encoding="utf-8").read()
+    for method in ("get_speed_check_status", "run_speed_check"):
+        assert f"def {method}" in app_src, f"bridge method {method} missing"
+    print("  OK bridge exposes the status and the check")
+
+    # Huawei must be untouched by any of this.
+    from core.router_client import ADAPTER_STATUS as _LEDGER
+    assert _LEDGER["huawei"]["per_device_counters"] is False
+    print("  OK Huawei still refuses to call a link rate a byte rate")
 
 
 def main():
@@ -432,6 +500,7 @@ def main():
     test_sprint7_simple_mode_and_login()
     test_sprint8a_verdict()
     test_sprint9_huawei_live()
+    test_sprint10a_tenda_speeds()
     print("\n" + "#"*60)
     print("   🎉 ALL VERIFICATION PASSES COMPLETED WITH ZERO ERRORS!")
     print("#"*60 + "\n")

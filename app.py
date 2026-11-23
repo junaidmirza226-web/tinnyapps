@@ -468,6 +468,111 @@ class NetGuardianBridge:
             "adapters": ADAPTER_STATUS,
         }
 
+    # ------------------------------------------------------------------ #
+    #  Sprint 10a: Tenda per-device speeds require a MEASURED unit
+    # ------------------------------------------------------------------ #
+    def get_speed_check_status(self) -> Dict[str, Any]:
+        """
+        Reports whether real per-device speeds are available yet, and if not,
+        exactly why - so the UI never shows a number before the unit is proven.
+        """
+        from core.config import get_rate_calibration, get_router_credentials_config
+        from core.router_client import ADAPTER_STATUS
+
+        gw = self.telemetry.gateway_ip or ""
+        entry = (get_router_credentials_config().get(gw) or {})
+        vendor = (entry.get("vendor") or "").lower()
+        adapter = ADAPTER_STATUS.get(vendor, {})
+        cal = get_rate_calibration(gw)
+
+        if not adapter.get("per_device_counters"):
+            return {
+                "available": False, "vendor": vendor or "unknown",
+                "needs_check": False,
+                "reason": adapter.get("note") or
+                          "This router does not report per-device speeds.",
+            }
+        if not cal.get("factor"):
+            return {
+                "available": False, "vendor": vendor, "needs_check": True,
+                "reason": "This router reports speeds in a unit Tenda never "
+                          "documented. Run the one-time speed check to measure it.",
+            }
+        return {
+            "available": True, "vendor": vendor, "needs_check": False,
+            "unit": cal.get("unit"), "factor": cal.get("factor"),
+            "confirmed_at": cal.get("confirmed_at", ""),
+            "reason": f"Speeds confirmed in {cal.get('unit')} on "
+                      f"{cal.get('confirmed_at', 'an earlier run')}.",
+        }
+
+    def run_speed_check(self) -> Dict[str, Any]:
+        """
+        Measures the router's speed unit against this PC's real octets.
+
+        No traffic is generated: the check can only conclude something while the
+        user is actually using the network. That is stated in the result rather
+        than faked with a synthetic load.
+        """
+        from core.config import get_rate_calibration, set_rate_calibration
+        from core.device_bandwidth import get_meter
+        from core.rate_calibration import run_probe
+
+        gw = self.telemetry.gateway_ip or ""
+        if not gw:
+            return {"ok": False, "confirmed": False,
+                    "message": "No gateway detected, so there is nothing to check."}
+
+        existing = get_rate_calibration(gw)
+        if existing.get("factor"):
+            return {"ok": True, "confirmed": True, "cached": True,
+                    "unit": existing.get("unit"), "factor": existing.get("factor"),
+                    "message": f"Already confirmed in {existing.get('unit')}."}
+
+        meter = get_meter()
+        local_ip = self.telemetry.local_ip or ""
+
+        def read_raw(ip: str):
+            try:
+                from core.config import load_config
+                from core.router_client import client_for
+                client = client_for(gw, load_config())
+                if not client.credentials_configured():
+                    return None
+                got = client.get_tenda_online_clients()
+                if not got.get("ok"):
+                    return None
+                for row in got.get("clients", []):
+                    if ip and row.get("ip") == ip:
+                        dl, ul = row.get("dl_value"), row.get("ul_value")
+                        if dl is None and ul is None:
+                            return None
+                        return float(dl or 0) + float(ul or 0)
+            except Exception:
+                return None
+            return None
+
+        def read_octets():
+            sample = meter.sample_local_octets()
+            if not sample:
+                return None
+            _, in_octets, out_octets = sample
+            return (in_octets, out_octets)
+
+        verdict = run_probe(read_raw, read_octets, local_ip, duration=24.0)
+        if verdict.get("confirmed"):
+            set_rate_calibration(gw, verdict["factor"], verdict["unit"],
+                                 verdict.get("samples", 0))
+            return {"ok": True, "confirmed": True,
+                    "unit": verdict["unit"], "factor": verdict["factor"],
+                    "samples": verdict.get("samples", 0),
+                    "message": f"Confirmed: speeds are in {verdict['unit']}. "
+                               f"Per-device speeds are now live.",
+                    }
+        return {"ok": False, "confirmed": False,
+                "samples": verdict.get("samples", 0),
+                "message": verdict.get("reason") or "Could not confirm the unit."}
+
     def save_router_credentials(self, username: str, password: str,
                                 vendor: str = "", scheme: str = "http") -> Dict[str, Any]:
         """Stores router login in DPAPI. The password never lands in plaintext."""

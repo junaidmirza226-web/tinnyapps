@@ -1078,6 +1078,9 @@ class NetworkTelemetry:
                 "link_tx_mbps": ident.get("tx_mbps"),
                 "rssi_dbm": ident.get("rssi_dbm"),
                 "link_source": ident.get("link_source"),
+                # Sprint 10a: the router measures this device's speed but the
+                # unit is not confirmed yet. The UI says "?" instead of a number.
+                "rate_unit_pending": bool(ident.get("rate_unit_pending")),
                 "live_rate": self._rate_block(ip_str, live_rates, is_self)
             })
 

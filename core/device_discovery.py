@@ -510,6 +510,10 @@ def merge_router_names(identity: Dict[str, Dict[str, Any]],
                 entry[key] = lease[key]
         if lease.get("rx_mbps") is not None or lease.get("rssi_dbm") is not None:
             entry["link_source"] = "router_wlan"
+        # Sprint 10a: the router reports a live speed for this device but its
+        # unit has not been confirmed by a measurement yet.
+        if lease.get("rate_unit_pending"):
+            entry["rate_unit_pending"] = True
 
         if dhcp_name:
             existing = (entry.get("friendly_name") or "").strip()

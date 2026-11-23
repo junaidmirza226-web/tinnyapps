@@ -41,7 +41,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "learned": False
     },
     "blocked_devices": {},
-    "isp_outage_log": []
+    "isp_outage_log": [],
+    "rate_calibration": {}
 }
 
 _CONFIG_LOCK = threading.Lock()
@@ -240,6 +241,48 @@ def clear_outage_logs() -> bool:
     cfg = load_config()
     cfg["isp_outage_log"] = []
     return save_config(cfg)
+
+# --- Router rate calibration (Sprint 10a) ---
+# Tenda reports per-client speeds in an undocumented unit. Rather than guess,
+# the unit is measured once and the CONFIRMED factor is remembered per router.
+# Only the factor and the evidence are stored - never device names or traffic.
+def get_rate_calibration(gateway_ip: str) -> Dict[str, Any]:
+    """Returns the stored calibration for a router, or {} when never measured."""
+    if not gateway_ip:
+        return {}
+    cfg = load_config()
+    return (cfg.get("rate_calibration") or {}).get(gateway_ip) or {}
+
+
+def set_rate_calibration(gateway_ip: str, factor: float, unit: str,
+                         samples: int = 0) -> bool:
+    """
+    Stores a CONFIRMED calibration. Refuses anything that is not a real
+    measurement, so a speculative unit can never be persisted.
+    """
+    if not gateway_ip or not factor or factor <= 0 or not unit:
+        return False
+    cfg = load_config()
+    table = cfg.get("rate_calibration") or {}
+    table[gateway_ip] = {
+        "factor": float(factor),
+        "unit": unit,
+        "samples": int(samples),
+        "confirmed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    cfg["rate_calibration"] = table
+    return save_config(cfg)
+
+
+def clear_rate_calibration(gateway_ip: str) -> bool:
+    cfg = load_config()
+    table = cfg.get("rate_calibration") or {}
+    if gateway_ip in table:
+        del table[gateway_ip]
+        cfg["rate_calibration"] = table
+        return save_config(cfg)
+    return True
+
 
 def get_router_credentials_config() -> Dict[str, Any]:
     """Returns the stored router entries (password is DPAPI-encrypted, never plain)."""

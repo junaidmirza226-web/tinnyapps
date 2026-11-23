@@ -53,11 +53,19 @@ ADAPTER_STATUS: Dict[str, Dict[str, Any]] = {
     "tenda": {
         "label": "Tenda (Nova / AC / Wireless-N)",
         "supported": True,
-        "per_device_counters": False,
+        # Sprint 10a: getOnlineList reports a per-client uploadSpeed /
+        # downloadSpeed the router measures itself. The UNIT is not documented
+        # by Tenda, so a figure is only shown after the user completes a one-time
+        # calibration that compares the router's number with real traffic. Until
+        # then the value is stored but rendered as unavailable.
+        "per_device_counters": True,
+        "per_device_counters_verified": False,
         "block": True,
         "dhcp_names": True,
         "verified": False,
-        "note": "Tenda exposes client lists but not byte counters on most firmware.",
+        "note": "Live per-client speeds come from getOnlineList. The unit is "
+                "unconfirmed by Tenda, so NetGuardian shows a figure only after "
+                "you complete the one-time speed check.",
     },
     "upnp_igd": {
         "label": "UPnP IGD / WANCommonInterfaceConfig",
@@ -324,6 +332,55 @@ class RouterClient:
             return e.code, body
         except Exception:
             return None, ""
+
+    # ------------------------------------------------------------------ #
+    #  Login (Tenda)
+    # ------------------------------------------------------------------ #
+    def login_tenda(self) -> Dict[str, Any]:
+        """
+        Logs in to a Tenda AC/Nova router.
+
+        Reverse-engineered shape (verified against the AC10 web UI by an
+        independent client, tendactl):
+            POST /login/Auth
+            body  username=admin&password=<MD5 hex of the password>
+            reply body "1" means the password was wrong.
+        Success is confirmed by a cookie being set, not by the status code, and
+        a rejected login is never retried with the same credentials.
+        """
+        if not self.credentials_configured():
+            return {"ok": False, "error": "no_credentials",
+                    "message": "No router username/password configured."}
+
+        password = self.password
+        digest = hashlib.md5(password.encode("utf-8")).hexdigest()
+        payload = urllib.parse.urlencode({
+            "username": self.username,
+            "password": digest,
+        }).encode("ascii")
+
+        status, body = self._request(
+            "/login/Auth", data=payload, method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded",
+                     "Referer": self._url("/login.html")})
+
+        text = (body or "").strip()
+        if text == "1":
+            return {"ok": False, "error": "bad_password",
+                    "message": "Tenda rejected that password."}
+        # A login page echoed back means we are not authenticated.
+        if not body or "<html" in text.lower():
+            return {"ok": False, "error": "login_page",
+                    "message": "Tenda did not accept the login (it returned the "
+                               "login page again)."}
+
+        if status not in (200, None):
+            return {"ok": False, "error": f"http_{status}",
+                    "message": f"Tenda answered HTTP {status} to the login."}
+
+        self._logged_in = True
+        return {"ok": True, "variant": "login_auth_md5",
+                "message": "Signed in to the Tenda router."}
 
     # ------------------------------------------------------------------ #
     #  Login (Huawei)
@@ -880,10 +937,39 @@ class RouterClient:
                 "clients": []}
 
     def get_dhcp_clients_tenda(self) -> Dict[str, Any]:
-        """Reads the Tenda DHCP/client table (JSON or HTML depending on firmware)."""
+        """
+        Reads the Tenda client table, preferring the live online list.
+
+        The online list is the only endpoint that carries a per-device speed, so
+        when it answers it is used for names too - and each client is flagged
+        `rate_unit_pending` until the unit has been measured.
+        """
         if not self.credentials_configured():
             return {"ok": False, "error": "no_credentials",
                     "message": "No router username/password configured.", "clients": []}
+
+        online = self.get_tenda_online_clients()
+        if online.get("ok") and online.get("clients"):
+            try:
+                from core.config import get_rate_calibration
+                confirmed = bool((get_rate_calibration(self.host) or {}).get("factor"))
+            except Exception:
+                confirmed = False
+            clients = []
+            for c in online["clients"]:
+                entry = {
+                    "mac": c.get("mac", ""),
+                    "ip": c.get("ip", ""),
+                    "name": c.get("name", ""),
+                }
+                # The router does report a number; we simply cannot state its
+                # unit yet. That difference is exactly what this flag means.
+                if not confirmed and (c.get("dl_value") is not None
+                                      or c.get("ul_value") is not None):
+                    entry["rate_unit_pending"] = True
+                clients.append(entry)
+            return {"ok": True, "clients": clients, "source": "router",
+                    "endpoint": online.get("endpoint", ""), "verified": False}
 
         for path in self.TENDA_DHCP_ENDPOINTS:
             status, body = self._request(path, method="POST", data=b"",
@@ -942,52 +1028,191 @@ class RouterClient:
     # ------------------------------------------------------------------ #
     #  Tenda
     # ------------------------------------------------------------------ #
+    TENDA_ONLINE_ENDPOINTS = (
+        "/goform/getOnlineList",
+        "/goform/GetOnlineList",
+    )
+    TENDA_CLIENT_ENDPOINTS = (
+        "/goform/GetParentControlList",
+        "/goform/getParentCtrlList",
+    )
+
+    @staticmethod
+    def _tenda_number(value: Any) -> Optional[float]:
+        """Takes the first number out of a Tenda field. Never guesses."""
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        try:
+            found = re.search(r"-?\d+(?:\.\d+)?", str(value))
+            return float(found.group(0)) if found else None
+        except Exception:
+            return None
+
+    def get_tenda_online_clients(self) -> Dict[str, Any]:
+        """
+        Reads /goform/getOnlineList - the table Tenda's own UI polls every 5 s.
+
+        Shape (reverse-engineered from the AC10 web UI, tendactl docs):
+            element 0   a header object (blackNum, macFilterType, localhostIP...)
+            element 1+  one object per client:
+                        deviceId (MAC), ip, devName,
+                        line ("0"=wired, "1"=2.4 GHz, "2"=5 GHz),
+                        uploadSpeed, downloadSpeed,
+                        linkType, black ("0"/"1")
+
+        `uploadSpeed` / `downloadSpeed` are the router's own live figures for
+        that client. They are returned RAW plus a parsed number, because the
+        unit is not documented - see TENDA_RATE_UNITS.
+        """
+        if not self._logged_in:
+            login = self.login_tenda()
+            if not login.get("ok"):
+                return {"ok": False, "error": login.get("error"),
+                        "message": login.get("message"), "clients": []}
+
+        last_error = "endpoint_unavailable"
+        for path in self.TENDA_ONLINE_ENDPOINTS:
+            status, body = self._request(path, method="GET",
+                                         headers={"Referer": self._url("/online_list.html")})
+            if status != 200 or not body:
+                continue
+            text = body.strip()
+            if text[:1] not in ("[", "{"):
+                last_error = "not_json"
+                continue
+            try:
+                data = json.loads(text)
+            except Exception:
+                last_error = "unparsed_response"
+                continue
+
+            rows = data if isinstance(data, list) else data.get("data")
+            if isinstance(rows, str):
+                try:
+                    rows = json.loads(rows)
+                except Exception:
+                    rows = None
+            if not isinstance(rows, list):
+                last_error = "unexpected_shape"
+                continue
+
+            clients: List[Dict[str, Any]] = []
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                mac = normalize_mac(item.get("deviceId") or item.get("mac")
+                                    or item.get("macAddr"))
+                if not mac:
+                    continue    # the header object has no MAC, so it drops out
+                clients.append({
+                    "mac": mac,
+                    "ip": str(item.get("ip") or "").strip(),
+                    "name": clean_hostname(item.get("devName") or item.get("name")
+                                           or item.get("hostName"), mac),
+                    "line": str(item.get("line") or ""),
+                    "raw_dl": item.get("downloadSpeed"),
+                    "raw_ul": item.get("uploadSpeed"),
+                    "dl_value": self._tenda_number(item.get("downloadSpeed")),
+                    "ul_value": self._tenda_number(item.get("uploadSpeed")),
+                    "blocked": str(item.get("black") or "0") == "1",
+                })
+
+            if clients:
+                return {"ok": True, "clients": clients, "endpoint": path,
+                        "source": "router", "verified": False}
+            last_error = "no_clients"
+
+        return {"ok": False, "error": last_error,
+                "message": "Tenda did not return a readable online-device list.",
+                "clients": []}
+
     def get_devices_tenda(self) -> Dict[str, Any]:
         """
-        Tenda's GetParentControlList returns a client list as JSON. Most Tenda
-        firmware does NOT expose per-client byte counters, so has_counters is
-        False and callers must render 'unavailable'.
+        Real per-device speeds from the Tenda bridge.
+
+        This is the only source on the user's network that reports an actual
+        MEASURED per-device byte rate rather than a negotiated link rate.
+
+        Honesty gate: Tenda documents KB/s for its WAN counters but says nothing
+        about the unit of the per-client uploadSpeed/downloadSpeed fields. So the
+        raw numbers are fetched and kept, but `dl_bps`/`ul_bps` stay None (and
+        has_counters stays False) until the user completes the one-time speed
+        check. A wrong unit would overstate a phone's traffic by 1000x.
         """
         if not self.credentials_configured():
             return {"ok": False, "error": "no_credentials",
                     "message": "No router username/password configured.",
                     "devices": [], "has_counters": False}
 
-        status, body = self._request("/goform/GetParentControlList",
-                                     method="POST", data=b"",
-                                     headers={"Referer": self._url("/")})
-        if status != 200 or not body:
-            return {"ok": False, "error": "endpoint_unavailable",
-                    "message": "Tenda parent-control endpoint did not respond.",
-                    "devices": [], "has_counters": False}
-
+        online = self.get_tenda_online_clients()
         devices: List[Dict[str, Any]] = []
-        try:
-            data = json.loads(body)
-        except Exception:
-            return {"ok": False, "error": "unparsed_response",
-                    "message": "Tenda returned a non-JSON client list.",
-                    "devices": [], "has_counters": False}
-
-        raw_list = data.get("data") if isinstance(data, dict) else data
-        if isinstance(raw_list, str):
-            raw_list = raw_list.split("\n")
-        for item in raw_list or []:
-            if not isinstance(item, dict):
-                continue
-            mac = str(item.get("mac") or item.get("macAddr") or "").lower().replace("-", ":")
-            ip = str(item.get("ip") or item.get("ipAddr") or "")
-            if not mac:
-                continue
+        for c in online.get("clients", []):
             devices.append({
-                "ip": ip,
-                "mac": mac,
-                "name": str(item.get("name") or item.get("hostName") or ""),
+                "ip": c.get("ip", ""),
+                "mac": c.get("mac", ""),
+                "name": c.get("name", ""),
+                "line": c.get("line", ""),
                 "dl_bps": None,
                 "ul_bps": None,
+                "raw_dl": c.get("raw_dl"),
+                "raw_ul": c.get("raw_ul"),
+                "dl_value": c.get("dl_value"),
+                "ul_value": c.get("ul_value"),
+                "counters_calibrated": False,
             })
 
-        return {"ok": True, "devices": devices, "has_counters": False, "source": "router"}
+        if devices:
+            return {
+                "ok": True,
+                "devices": devices,
+                # No byte rate is claimed until the unit is proven.
+                "has_counters": False,
+                "has_link_rates": False,
+                "has_raw_rates": True,
+                "rate_unit": "unconfirmed",
+                "source": "router",
+                "endpoint": online.get("endpoint", ""),
+                "error": None,
+                "message": ("Router reports live per-device speeds. The unit is "
+                            "not confirmed yet, so no figure is shown until the "
+                            "one-time speed check is completed."),
+            }
+
+        # Fallback: the parental-control list still gives names, but no speeds.
+        for path in self.TENDA_CLIENT_ENDPOINTS:
+            status, body = self._request(path, method="POST", data=b"",
+                                         headers={"Referer": self._url("/")})
+            if status != 200 or not body:
+                continue
+            try:
+                data = json.loads(body)
+            except Exception:
+                continue
+            raw_list = data.get("data") if isinstance(data, dict) else data
+            if isinstance(raw_list, str):
+                raw_list = raw_list.split("\n")
+            found: List[Dict[str, Any]] = []
+            for item in raw_list or []:
+                if not isinstance(item, dict):
+                    continue
+                mac = normalize_mac(item.get("mac") or item.get("macAddr"))
+                if not mac:
+                    continue
+                found.append({"ip": str(item.get("ip") or ""), "mac": mac,
+                              "name": clean_hostname(item.get("name")
+                                                     or item.get("hostName"), mac),
+                              "dl_bps": None, "ul_bps": None})
+            if found:
+                return {"ok": True, "devices": found, "has_counters": False,
+                        "has_link_rates": False, "source": "router",
+                        "endpoint": path}
+
+        return {"ok": False, "error": online.get("error") or "endpoint_unavailable",
+                "message": online.get("message") or
+                           "Tenda online-device endpoint did not respond.",
+                "devices": [], "has_counters": False}
 
     # ------------------------------------------------------------------ #
     #  Blocking (real)
