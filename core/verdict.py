@@ -233,7 +233,7 @@ def build_verdict(stages: Dict[str, Any],
             return {
                 "headline": "This PC is using the Wi-Fi heavily.",
                 "detail": (f"The delay to your router ({_fmt_ms(hop1)}) comes while this PC "
-                           "is busy on the network. Pause the apps listed below and the "
+                           "is busy on the network. Stop the busiest app listed below and the "
                            "lag should drop."),
                 "tone": "warn",
                 "confidence": "high",

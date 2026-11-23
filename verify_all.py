@@ -26,7 +26,9 @@ def test_syntax():
         "core/network_telemetry.py",
         "core/speed_test.py",
         "core/router_ai.py",
-        "core/updater.py",
+        "core/version.py",
+        "core/app_traffic.py",
+        "core/process_monitor.py",
         "core/device_discovery.py",
         "core/device_bandwidth.py",
         "core/secrets.py",
@@ -105,7 +107,10 @@ def test_telemetry_live():
     print(f"  ✅ ARP Radar Live: {len(devs)} active network devices detected.")
     from core.process_monitor import ProcessMonitor
     hogs = ProcessMonitor.get_top_bandwidth_apps()
-    print(f"  ✅ Process Bandwidth Engine Live: {len(hogs)} top network apps monitored.")
+    state = ProcessMonitor.meter_status()["state"]
+    assert state in ("running", "needs_admin", "stopped", "error"), state
+    print(f"  ✅ Per-app network meter: state={state}, {len(hogs)} apps with measured traffic "
+          f"(no numbers are shown unless the meter is running).")
     telem._stop_event.set()
 
 def test_sprint6_router_names():
@@ -177,6 +182,9 @@ def test_sprint6_router_names():
     assert c2.block_device("not-a-mac")["error"] == "no_mac"
     c3 = RouterClient("192.168.100.1", username="admin", password="x", vendor="uknown")
     assert c3.block_device("aa:bb:cc:dd:ee:ff")["error"] == "unsupported_vendor"
+    # Phase 1: Huawei MAC-filter URLs 404 on a real HS8145C5 -> refuse, write nothing
+    assert c2.block_device("aa:bb:cc:dd:ee:ff")["error"] == "unsupported_model"
+    assert ADAPTER_STATUS["huawei"]["block"] is False
     print("  ✅ Kick refuses honestly instead of pretending to block")
 
     # -- ledger advertises DHCP support ------------------------------------
@@ -206,27 +214,18 @@ def test_sprint7_simple_mode_and_login():
     root = WORKSPACE
 
     # -- PC app ranking: the busiest apps must come first -------------------
+    # Phase 1: speeds come from Windows network events; run the real meter code.
+    from core.app_traffic import AppTrafficMeter
+    m = AppTrafficMeter()
+    m._state = "running"
+    m._prev_time = time.perf_counter() - 1.0
+    m._names = {1: "Chrome", 2: "Steam", 3: "OneDrive", 4: "Idle"}
+    m._totals = {1: [9_000_000, 0], 2: [2_000_000, 0], 3: [500_000, 0], 4: [0, 0]}
+    ranked = m.top_apps(min_interval=0)
+    assert [a["name"] for a in ranked] == ["Chrome", "Steam", "OneDrive"], ranked
     src = open(os.path.join(root, "core", "process_monitor.py"), encoding="utf-8").read()
-    assert '0 if x["is_paused"] else 1' in src, (
-        "paused apps must be sorted to the bottom; ranking them first put a "
-        "0 KB/s app above a real download")
-    apps = [
-        {"name": "PausedApp", "download_bps": 0, "upload_bps": 0,
-         "connections": 99, "is_paused": True},
-        {"name": "Chrome", "download_bps": 9_000_000, "upload_bps": 0,
-         "connections": 40, "is_paused": False},
-        {"name": "Steam", "download_bps": 2_000_000, "upload_bps": 0,
-         "connections": 8, "is_paused": False},
-        {"name": "OneDrive", "download_bps": 500_000, "upload_bps": 0,
-         "connections": 12, "is_paused": False},
-    ]
-    ranked = sorted(apps, key=lambda x: (0 if x["is_paused"] else 1,
-                                         x["download_bps"] + x["upload_bps"],
-                                         x["connections"]), reverse=True)
-    assert ranked[0]["name"] == "Chrome", ranked
-    assert ranked[-1]["name"] == "PausedApp", ranked
-    assert [a["name"] for a in ranked[:3]] == ["Chrome", "Steam", "OneDrive"], ranked
-    print("  ✅ Busiest apps rank first; paused apps can never reach the top 3")
+    assert "NtSuspendProcess" not in src and "GetProcessIoCounters" not in src
+    print("  ✅ Busiest apps rank first; idle apps are not listed; no Pause, no disk-IO numbers")
 
     # -- Simple Mode limit -------------------------------------------------
     js = open(os.path.join(root, "ui", "netguardian.js"), encoding="utf-8").read()

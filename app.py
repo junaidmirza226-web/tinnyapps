@@ -21,7 +21,8 @@ from core.wlan_engine import WlanEngine
 from core.process_monitor import ProcessMonitor
 from core.speed_test import SpeedTestEngine
 from core.router_ai import RouterAIEngine
-from core.updater import AutoUpdater, CURRENT_VERSION
+from core.version import CURRENT_VERSION
+from core.app_traffic import get_meter as get_app_traffic_meter, is_admin
 
 MAIN_MUTEX_NAME = "Global\\NetGuardian_Main_App_Singleton_Mutex_v1"
 _HELD_MUTEX = None
@@ -68,7 +69,9 @@ class NetGuardianBridge:
         self.telemetry = NetworkTelemetry()
         self.speed_tester = SpeedTestEngine()
         self.router_ai = RouterAIEngine()
-        self.updater = AutoUpdater(current_version=CURRENT_VERSION)
+        # Real per-app network use (needs admin; reports 'needs_admin' otherwise)
+        self.app_traffic = get_app_traffic_meter()
+        self.app_traffic.start()
         self._pill_process: Optional[subprocess.Popen] = None
         self._window = None
         self._router_window = None
@@ -99,20 +102,13 @@ class NetGuardianBridge:
             "wifi": wifi,
             "traffic_alert": alert,
             "top_apps": top_apps,
+            "top_apps_status": ProcessMonitor.meter_status(),
             "verdict": verdict,
         }
 
     def get_top_network_apps(self) -> List[Dict[str, Any]]:
         """Returns the top bandwidth-consuming PC apps in real time."""
         return ProcessMonitor.get_top_bandwidth_apps(limit=5)
-
-    def pause_network_app(self, app_name_or_pid: str) -> Dict[str, Any]:
-        """Freezes an app's network bandwidth to 0 KB/s without closing it."""
-        return ProcessMonitor.pause_app(app_name_or_pid)
-
-    def resume_network_app(self, app_name_or_pid: str) -> Dict[str, Any]:
-        """Resumes a paused app so it continues downloading seamlessly."""
-        return ProcessMonitor.resume_app(app_name_or_pid)
 
     def scan_devices(self, sweep_now: bool = False) -> List[Dict[str, Any]]:
         """Scans the local subnet using Windows kernel ARP table and active SendARP sweep."""
@@ -151,16 +147,6 @@ class NetGuardianBridge:
     def get_speed_test_progress(self) -> Dict[str, Any]:
         """Returns the real-time progress state of an active speed test."""
         return self.speed_tester.get_progress()
-
-    def execute_speed_boost(self) -> Dict[str, Any]:
-        """Flushes DNS cache and sets TCP auto-tuning level to normal."""
-        dns_res = self.telemetry.flush_dns()
-        tcp_res = self.telemetry.optimize_tcp_stack()
-        return {
-            "success": True,
-            "dns_message": dns_res.get("message", "DNS flushed"),
-            "tcp_message": tcp_res.get("message", "TCP optimized")
-        }
 
     def flush_dns(self) -> Dict[str, Any]:
         """Flushes Windows DNS cache."""
@@ -204,62 +190,12 @@ class NetGuardianBridge:
             webbrowser.open(url)
             return {"success": True, "url": url, "in_app": False, "note": str(e)}
 
-    def block_device(self, mac: str, ip: str = "", name: str = "") -> Dict[str, Any]:
-        """
-        NetGuardian Real Device Access Control:
-        1. Applies real Windows Firewall rule to isolate the device from this PC.
-        2. Copies MAC to clipboard.
-        3. Persists rule in config.json.
-        """
-        clean_mac = mac.strip().lower().replace("-", ":")
-        clean_id = clean_mac.replace(":", "")
-
-        # 1. Real Windows Firewall Isolation
-        if ip and ip != "127.0.0.1" and not ip.startswith("169.254"):
-            try:
-                subprocess.Popen(
-                    f'netsh advfirewall firewall add rule name="NetGuardian_Block_{clean_id}" dir=in action=block remoteip={ip}',
-                    shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-                subprocess.Popen(
-                    f'netsh advfirewall firewall add rule name="NetGuardian_Block_{clean_id}" dir=out action=block remoteip={ip}',
-                    shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-            except Exception:
-                pass
-
-        try:
-            import ctypes
-            user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-            if user32.OpenClipboard(0):
-                user32.EmptyClipboard()
-                data = mac.strip().encode("utf-16-le") + b"\x00\x00"
-                h_mem = kernel32.GlobalAlloc(0x0042, len(data))
-                if h_mem:
-                    ptr = kernel32.GlobalLock(h_mem)
-                    if ptr:
-                        ctypes.memmove(ptr, data, len(data))
-                        kernel32.GlobalUnlock(h_mem)
-                        user32.SetClipboardData(13, h_mem)
-                user32.CloseClipboard()
-        except Exception:
-            pass
-
-        from core.config import block_device_entry
-        block_device_entry(mac, ip, name)
-
-        return {
-            "success": True,
-            "mac": mac,
-            "ip": ip,
-            "name": name,
-            "status": "Blocked",
-            "message": f"🚫 Isolated '{name or mac}'. MAC copied for router filter."
-        }
-
     def unblock_device(self, mac: str) -> Dict[str, Any]:
-        """Unblocks a previously blocked device and cleans firewall rules."""
+        """
+        Clears NetGuardian's own "blocked" record for a device. Also removes the
+        Windows Firewall rule that versions before 2.6 created (those rules only
+        cut the device off from this PC, never from the internet).
+        """
         clean_mac = mac.strip().lower().replace("-", ":")
         clean_id = clean_mac.replace(":", "")
         try:
@@ -275,7 +211,7 @@ class NetGuardianBridge:
         return {
             "success": True,
             "mac": mac,
-            "message": f"Device ({mac}) unblocked successfully."
+            "message": f"Removed {mac} from NetGuardian's blocked list."
         }
 
     def get_plan_speed(self) -> int:
@@ -645,9 +581,8 @@ class NetGuardianBridge:
             return {
                 "ok": False,
                 "error": "no_credentials",
-                "fell_back": True,
-                "message": "Router login not configured. Copying the MAC and opening the "
-                           "router filter page instead — the device is NOT blocked yet.",
+                "message": "The device is NOT blocked: NetGuardian needs your router "
+                           "login to disconnect devices. Add it in Router Login.",
             }
 
         result = client.block_device(mac)
@@ -891,26 +826,14 @@ class NetGuardianBridge:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def check_for_updates(self) -> Dict[str, Any]:
-        """Checks if an in-app update is available."""
-        return self.updater.check_for_updates()
-
-    def apply_update(self) -> Dict[str, Any]:
-        """Applies update and restarts NetGuardian automatically."""
-        res = self.updater.apply_update_and_restart()
-        if res.get("restarting"):
-            def exit_soon():
-                time.sleep(1.2)
-                if self._window:
-                    try:
-                        self._window.destroy()
-                    except Exception:
-                        pass
-                os._exit(0)
-            threading.Thread(target=exit_soon, daemon=True).start()
-        return res
+    def get_version(self) -> str:
+        return CURRENT_VERSION
 
     def shutdown(self):
+        try:
+            self.app_traffic.stop()
+        except Exception:
+            pass
         self.telemetry.stop()
         if self._pill_process and self._pill_process.poll() is None:
             self._pill_process.terminate()
@@ -920,12 +843,33 @@ def get_base_dir():
         return sys._MEIPASS
     return os.path.dirname(os.path.abspath(__file__))
 
+def relaunch_as_admin() -> bool:
+    """Starts an elevated copy of NetGuardian. True if Windows started it."""
+    try:
+        import ctypes
+        if getattr(sys, "frozen", False):
+            exe, args = sys.executable, sys.argv[1:]
+        else:
+            exe, args = sys.executable, [os.path.abspath(__file__)] + sys.argv[1:]
+        params = subprocess.list2cmdline(args + ["--elevated"])
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, os.getcwd(), 1)
+        return int(rc) > 32   # <= 32 means refused (e.g. user clicked No)
+    except Exception:
+        return False
+
 def main():
     if "--pill" in sys.argv:
         from widget.floating_pill import SpeedPillWidget
         pill = SpeedPillWidget()
         pill.run()
         return
+
+    # Ask for administrator permission once, at launch. It is needed to read
+    # real per-app network use from Windows. If the user says No, NetGuardian
+    # still runs and the apps card explains what is missing.
+    if not is_admin() and "--elevated" not in sys.argv and "--no-elevate" not in sys.argv:
+        if relaunch_as_admin():
+            return
 
     _main_mutex = enforce_main_single_instance()
 

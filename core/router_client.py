@@ -42,7 +42,11 @@ ADAPTER_STATUS: Dict[str, Dict[str, Any]] = {
         "per_device_counters": False,
         "per_device_link_rates": True,
         "per_device_signal": True,
-        "block": True,
+        # Phase 1 (2026-11-23): the MAC-filter pages this code used to post to
+        # return 404 on a real HS8145C5, so Kick never worked there. Disabled
+        # until Phase 3 implements the real per-entry WLAN MAC filter
+        # (add.cgi / del.cgi on html/bbsp/wlanmacfilter/wlanmacfilter.asp).
+        "block": False,
         "dhcp_names": True,
         # Verified against a real HS8145C5: login, hostnames and WLAN rates.
         "verified": True,
@@ -1268,44 +1272,16 @@ class RouterClient:
         return False, ""
 
     def _block_huawei(self, mac: str) -> Dict[str, Any]:
-        if not self._logged_in:
-            login = self.login_huawei()
-            if not login.get("ok"):
-                return {"ok": False, "error": login.get("error"),
-                        "message": login.get("message")}
-
-        last_status: Optional[int] = None
-        for path in self.HUAWEI_MACFILTER_PATHS:
-            form = urllib.parse.urlencode({
-                "x.MacFilter": "1",                    # 1 = blacklist mode
-                "x.MacFilterList": mac,
-                "x.MacFilterMode": "0",                # 0 = deny listed MACs
-            }).encode()
-            status, _ = self._request(
-                path, data=form, method="POST",
-                headers={"Content-Type": "application/x-www-form-urlencoded",
-                         "Referer": self._url(path)},
-            )
-            last_status = status
-            if status != 200:
-                continue
-
-            # Confirm against the router's own list before claiming success
-            confirmed, read_path = self._read_back_blacklist(
-                self.HUAWEI_BLACKLIST_READBACK, mac)
-            if confirmed:
-                return {"ok": True, "verified": True, "source": "router",
-                        "endpoint": read_path,
-                        "message": f"Router blacklist confirmed for {mac}. "
-                                   f"The device will drop off and cannot rejoin."}
-            return {"ok": False, "error": "unverified", "verified": False,
-                    "endpoint": path,
-                    "message": "Router accepted the request but its blacklist does not "
-                               "list the device, so the block is NOT confirmed. "
-                               "Open the router's MAC filter page to check."}
-
-        return {"ok": False, "error": "router_rejected", "verified": False,
-                "message": f"Router rejected the block request (HTTP {last_status})."}
+        """
+        Not available yet. On a real HS8145C5 the old MAC-filter URLs return 404
+        and the router's real block list is per-entry (one add/delete per
+        device, per Wi-Fi name), so a whole-list write would be wrong. Until
+        that is built and tested on hardware, say so and change nothing.
+        """
+        return {"ok": False, "error": "unsupported_model", "verified": False,
+                "message": "Automatic Kick is not available for this Huawei router yet. "
+                           "Nothing was changed. You can block the device on the "
+                           "router's own page instead."}
 
     # -- Tenda ----------------------------------------------------------
     def _block_tenda(self, mac: str) -> Dict[str, Any]:
@@ -1357,23 +1333,41 @@ class RouterClient:
                     "message": "Router login required."}
 
         if self.vendor == "huawei":
-            if not self._logged_in:
-                login = self.login_huawei()
-                if not login.get("ok"):
-                    return {"ok": False, "error": login.get("error"),
-                            "message": login.get("message")}
-            form = urllib.parse.urlencode({
-                "x.MacFilter": "1", "x.MacFilterList": "", "x.MacFilterMode": "0",
-                "x.MacRemove": mac,
-            }).encode()
-            status, _ = self._request("/html/bbsp/security/macfilter.asp",
-                                      data=form, method="POST",
-                                      headers={"Content-Type": "application/x-www-form-urlencoded"})
+            # See _block_huawei: never post a whole-list write to this model.
+            return {"ok": False, "error": "unsupported_model",
+                    "message": "Automatic unblock is not available for this Huawei router "
+                               "yet. Nothing was changed. Remove the device from the "
+                               "router's own block list page."}
         elif self.vendor == "tenda":
+            # Tenda stores the whole list per write: read it, drop ONLY this MAC,
+            # and write the rest back. Never switch the list off or empty it.
+            st, body = self._request("/goform/getBlackList", method="POST", data=b"",
+                                     headers={"Referer": self._url("/")})
+            if st != 200 or body is None:
+                return {"ok": False, "error": "router_rejected",
+                        "message": "Could not read the Tenda block list, so nothing was changed."}
+            existing = [normalize_mac(m) for m in _MAC_RE.findall(body)]
+            remaining = sorted({m for m in existing if m and m != mac})
+            if mac not in existing:
+                return {"ok": True, "verified": True, "source": "router",
+                        "message": f"{mac} is not on the Tenda block list."}
+            form = urllib.parse.urlencode({
+                "blackEn": "1",
+                "blackList": "1\n" + "\n".join(remaining),
+            }).encode()
             status, _ = self._request(
-                "/goform/setBlackList", method="POST",
-                data=urllib.parse.urlencode({"blackEn": "0", "blackList": ""}).encode(),
-                headers={"Content-Type": "application/x-www-form-urlencoded"})
+                "/goform/setBlackList", method="POST", data=form,
+                headers={"Content-Type": "application/x-www-form-urlencoded",
+                         "Referer": self._url("/")})
+            if status == 200:
+                still, _ = self._read_back_blacklist(("/goform/getBlackList",), mac)
+                if still:
+                    return {"ok": False, "error": "unverified",
+                            "message": "Tenda accepted the change but still lists the "
+                                       "device, so it is NOT confirmed unblocked."}
+                return {"ok": True, "verified": True, "source": "router",
+                        "message": f"Removed {mac} from the Tenda block list; "
+                                   f"{len(remaining)} other device(s) stay blocked."}
         else:
             return {"ok": False, "error": "unsupported_vendor",
                     "message": f"Unblocking is not implemented for '{self.vendor}'."}

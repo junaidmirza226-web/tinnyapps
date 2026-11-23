@@ -30,10 +30,7 @@
         <button class="btn-ghost" id="btn-router-login" onclick="openRouterLoginModal()" title="Sign in to your router so phone names and Block buttons actually work">
           🔑 Router Login
         </button>
-        <button class="btn-ghost" id="btn-check-update" onclick="handleCheckUpdates(true)" title="Check for in-app updates" style="font-size: 11px; padding: 4px 8px; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; color: #94a3b8; display: flex; align-items: center; gap: 4px; cursor: pointer;">
-          <span id="update-indicator-dot" class="dot dot-green" style="display:inline-block;"></span>
-          <span id="update-status-text">v2.6.0</span>
-        </button>
+        <span id="app-version-label" title="NetGuardian version" style="font-size: 11px; padding: 4px 8px; color: #64748b;">v2.6.0</span>
         <button class="btn-adv-toggle" id="btn-toggle-advanced" onclick="toggleAdvancedMode()" title="Toggle technical diagnostics for engineers">
           ⚙️ Advanced: OFF
         </button>
@@ -43,41 +40,24 @@
         <button class="btn-boost" id="btn-open-speedtest" style="background: linear-gradient(135deg, #0284c7, #2563eb);">
           <span class="icon">🚀</span> Speed Test
         </button>
-        <button class="btn-boost" id="btn-master-boost">
-          <span class="icon">⚡</span> 1-Click Speed Boost
-        </button>
         <button class="btn-secondary" id="btn-launch-pill" title="Show desktop floating speed pill">
           📌 Desktop Pill
         </button>
       </div>
     </header>
 
-    <!-- In-App Auto-Update Banner -->
-    <div id="update-available-banner" class="warning-banner hidden" style="background: rgba(14, 165, 233, 0.12); border-color: rgba(14, 165, 233, 0.35); margin-bottom: 12px;">
-      <div class="warning-content">
-        <span class="warning-icon">⚡</span>
-        <div>
-          <strong id="update-banner-title" class="warning-heading" style="color: #38bdf8;">New Update Ready to Install!</strong>
-          <span id="update-banner-msg" class="warning-detail" style="color: #bae6fd;">A new version of NetGuardian is ready. Click below to self-update and restart automatically.</span>
-        </div>
-      </div>
-      <div class="warning-actions">
-        <button id="btn-apply-update" onclick="handleApplyUpdate()" class="btn-boost" style="background: linear-gradient(135deg, #0284c7, #2563eb); font-size: 11px; padding: 6px 12px; cursor: pointer;">🚀 1-Click Update & Restart</button>
-        <button onclick="dismissUpdateBanner()" class="btn-ghost">✕</button>
-      </div>
-    </div>
 
     <!-- Airtime Contention Warning Banner (Auto Process Guard) -->
     <div id="traffic-warning-box" class="warning-banner hidden">
       <div class="warning-content">
         <span class="warning-icon">⚠️</span>
         <div>
-          <strong id="warning-title" class="warning-heading">Airtime Contention Detected</strong>
-          <span id="warning-msg" class="warning-detail">An application is transmitting heavy background traffic on half-duplex Wi-Fi.</span>
+          <strong id="warning-title" class="warning-heading">An app is using a lot of internet</strong>
+          <span id="warning-msg" class="warning-detail"></span>
         </div>
       </div>
       <div class="warning-actions">
-        <button id="btn-pause-hog" class="btn-warning-action">🛑 Close Process</button>
+        <button id="btn-pause-hog" class="btn-warning-action">🛑 Stop App</button>
         <button id="btn-dismiss-warning" class="btn-ghost">✕</button>
       </div>
     </div>
@@ -135,8 +115,8 @@
         <div class="card-header">
           <div class="header-left">
             <div>
-              <h2 class="card-title">🔥 Top PC Bandwidth Hogs (Live Speed per App)</h2>
-              <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;">Control software consuming your network in real time • Instant Pause & 1-Click Stop</div>
+              <h2 class="card-title">🔥 Apps Using Your Internet</h2>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 1px;">Live speed of each app on this PC, measured by Windows • Stop App closes it</div>
             </div>
           </div>
           <span id="hogs-count-badge" class="badge badge-amber">Active</span>

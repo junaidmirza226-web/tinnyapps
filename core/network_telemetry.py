@@ -1236,25 +1236,6 @@ class NetworkTelemetry:
         except Exception as e:
             return {"success": False, "message": str(e)}
 
-    @staticmethod
-    def optimize_tcp_stack() -> Dict[str, Any]:
-        """Enables Windows TCP Auto-Tuning and clears congestion buffers silently."""
-        try:
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = subprocess.SW_HIDE
-            subprocess.run(
-                ["netsh", "int", "tcp", "set", "global", "autotuninglevel=normal"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                startupinfo=startupinfo,
-                creationflags=subprocess.CREATE_NO_WINDOW
-            )
-            return {"success": True, "message": "TCP Auto-Tuning set to Normal (Maximum throughput)."}
-        except Exception as e:
-            return {"success": False, "message": str(e)}
-
     def stop(self):
         self._stop_event.set()
         if self._hop_thread.is_alive():

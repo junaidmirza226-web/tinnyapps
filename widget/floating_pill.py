@@ -101,7 +101,6 @@ class SpeedPillWidget:
         # Right-click context menu
         self.menu = tk.Menu(self.root, tearoff=0, bg="#1e293b", fg="#f1f5f9", activebackground="#0284c7")
         self.menu.add_command(label="📡 Open NetGuardian Command Center", command=self._launch_dashboard)
-        self.menu.add_command(label="⚡ 1-Click Speed Boost", command=self._quick_boost)
         self.menu.add_command(label="🧹 Flush DNS Cache", command=self._flush_dns)
         self.menu.add_command(label="📌 Reset Position", command=self._reset_pos)
         self.menu.add_separator()
@@ -156,12 +155,6 @@ class SpeedPillWidget:
             base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             main_py = os.path.join(base_dir, "app.py")
             subprocess.Popen([sys.executable, main_py], cwd=base_dir, startupinfo=startupinfo, creationflags=subprocess.CREATE_NO_WINDOW)
-
-    def _quick_boost(self):
-        self.telemetry.flush_dns()
-        self.telemetry.optimize_tcp_stack()
-        self.dl_text.config(text="Boosted ⚡", fg="#38bdf8")
-        self.root.after(1500, self._update_display)
 
     def _flush_dns(self):
         self.telemetry.flush_dns()

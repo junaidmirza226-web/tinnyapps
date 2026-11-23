@@ -51,7 +51,6 @@ function initNetGuardian() {
   // Auto-refresh devices after 4 seconds (once background ARP sweep fills cache), and every 20 seconds
   setTimeout(() => loadInitialDevices(false), 4000);
   setInterval(() => loadInitialDevices(false), 20000);
-  setTimeout(() => handleCheckUpdates(false), 2500);
 
   // Sprint 7: reflecting real router-login state on the header button
   refreshRouterLoginButtonState();
@@ -87,9 +86,6 @@ function setupEventListeners() {
   // Speed Test Modal
   document.getElementById("btn-open-speedtest")?.addEventListener("click", () => openSpeedTestModal());
 
-  // 1-Click Speed Boost
-  document.getElementById("btn-master-boost")?.addEventListener("click", () => handleSpeedBoost());
-
   // Launch Desktop Floating Pill
   document.getElementById("btn-launch-pill")?.addEventListener("click", () => launchFloatingPill());
 
@@ -124,6 +120,7 @@ async function pollRealtimeData() {
     updateHeroVerdictUI(data.relay_stages, data.bandwidth, data.wifi, data.verdict);
     if (data.top_apps) {
       window.__ngLastApps = data.top_apps;
+      window.__ngAppsStatus = data.top_apps_status || null;
       updateTopHogsUI(data.top_apps);
     }
     maybeRecordHistory();
@@ -260,7 +257,7 @@ window.handleVerdictRemedy = function() {
   } else if (kind === "apps") {
     const card = document.querySelector(".hogs-card");
     card?.scrollIntoView({ behavior: "smooth", block: "center" });
-    showFeedback("🔥 Pause the busiest app below and watch the delay drop.");
+    showFeedback("🔥 Stop the busiest app below and watch the delay drop.");
   }
 };
 
@@ -482,9 +479,10 @@ function updateTrafficWarningUI(alertData) {
   if (alertData && alertData.alert) {
     activeHogApp = alertData.app_name;
     box.classList.remove("hidden");
-    title.innerText = `Airtime Contention: ${alertData.app_name} is active`;
+    title.innerText = `${alertData.app_name} is using a lot of internet`;
     msg.innerText = alertData.message;
-    btnPause.innerText = `🛑 Close ${alertData.app_name}`;
+    btnPause.innerText = `🛑 Stop ${alertData.app_name}`;
+    btnPause.classList.toggle("hidden", alertData.can_stop === false);
   } else {
     activeHogApp = null;
     box.classList.add("hidden");
@@ -513,8 +511,17 @@ function updateTopHogsUI(apps) {
   const visible = selectAppsForMode(apps, isAdvancedMode);
 
   if (total === 0) {
-    container.innerHTML = `<div class="loading-state">No background apps heavily consuming network.</div>`;
-    if (countBadge) countBadge.innerText = "0 Active";
+    // Never show guessed numbers: say exactly why the list is empty.
+    const st = window.__ngAppsStatus || {};
+    let msg = "No app is using the internet right now.";
+    if (st.state === "needs_admin") {
+      msg = "To see which apps use your internet, close NetGuardian and open it again, " +
+            "then click Yes when Windows asks for permission.";
+    } else if (st.state === "error") {
+      msg = `Could not read app internet use from Windows. ${st.message || ""}`;
+    }
+    container.innerHTML = `<div class="loading-state">${escapeHtml(msg)}</div>`;
+    if (countBadge) countBadge.innerText = (st.state === "running" || !st.state) ? "0 Active" : "Unavailable";
     return;
   }
 
@@ -530,14 +537,11 @@ function updateTopHogsUI(apps) {
     const row = document.createElement("div");
     row.className = "hog-row";
 
-    const isPaused = !!app.is_paused;
     const pid = app.pid || (app.pids && app.pids[0]) || 0;
     const name = escapeHtml(app.name || "App");
 
     let statusPill = "";
-    if (isPaused) {
-      statusPill = `<span class="device-tag tag-unknown" style="font-size: 10px;">⏸️ Paused (0 KB/s)</span>`;
-    } else if (app.download_bps > 20480 || app.upload_bps > 20480) {
+    if (app.download_bps > 20480 || app.upload_bps > 20480) {
       statusPill = `<span class="device-tag tag-blocked" style="font-size: 10px;">🔥 Active Bandwidth</span>`;
     } else {
       statusPill = `<span class="device-status-badge status-online" style="font-size: 10px;">🟢 Normal</span>`;
@@ -548,15 +552,13 @@ function updateTopHogsUI(apps) {
         <span class="hog-icon">${app.icon || "📦"}</span>
         <div class="hog-info">
           <strong class="hog-name">${name}</strong>
-          <span class="hog-meta">⬇️ ${escapeHtml(app.download_formatted)} • ⬆️ ${escapeHtml(app.upload_formatted)} • ${app.connections} Sockets</span>
+          <span class="hog-meta">⬇️ ${escapeHtml(app.download_formatted)} • ⬆️ ${escapeHtml(app.upload_formatted)}</span>
         </div>
       </div>
       <div class="hog-actions">
         ${statusPill}
-        ${isPaused ? 
-          `<button class="btn-resume-app" onclick="resumeApp('${pid}', '${name}')" title="Resume network speed for ${name}">▶️ Resume Speed</button>` : 
-          `<button class="btn-pause-app" onclick="pauseApp('${pid}', '${name}')" title="Freeze network speed for ${name} without losing data">⏸️ Pause Speed</button>`}
-        <button class="btn-stop-app" onclick="stopApp('${pid}', '${name}')" title="1-Click Close ${name} completely">🛑 Stop App</button>
+        ${app.can_stop === false ? "" :
+          `<button class="btn-stop-app" onclick="stopApp('${pid}', '${name}')" title="Close ${name} completely">🛑 Stop App</button>`}
       </div>
     `;
     container.appendChild(row);
@@ -933,9 +935,10 @@ window.confirmBlockDevice = async function() {
       } else if (res.error === "unverified") {
         // Router took the request but never confirmed it: do NOT say blocked.
         showFeedback(res.message);
-      } else if (res.fell_back) {
-        const fb = await window.pywebview.api.block_device(mac, ip, name);
-        showFeedback(`⚠️ ${res.message} ${fb.message || ""}`);
+      } else if (res.error === "no_credentials") {
+        // No router login: nothing can be blocked. Say so and offer the login.
+        showFeedback(`⚠️ ${res.message}`);
+        openRouterLoginModal();
       } else {
         showFeedback(`❌ ${res.message || "Router did not accept the block."}`);
       }
@@ -999,30 +1002,6 @@ window.executeRouterHardwareBlock = async function() {
   }
 };
 
-window.pauseApp = async function(pid, name) {
-  showFeedback(`Freezing bandwidth for ${name}...`);
-  if (window.pywebview?.api) {
-    try {
-      const res = await window.pywebview.api.pause_network_app(name || pid);
-      showFeedback(res.message);
-    } catch (err) {
-      console.error("Pause app error:", err);
-    }
-  }
-};
-
-window.resumeApp = async function(pid, name) {
-  showFeedback(`Resuming network for ${name}...`);
-  if (window.pywebview?.api) {
-    try {
-      const res = await window.pywebview.api.resume_network_app(name || pid);
-      showFeedback(res.message);
-    } catch (err) {
-      console.error("Resume app error:", err);
-    }
-  }
-};
-
 window.stopApp = async function(pid, name) {
   showFeedback(`Closing ${name}...`);
   if (window.pywebview?.api) {
@@ -1035,14 +1014,6 @@ window.stopApp = async function(pid, name) {
   }
 };
 
-async function handleSpeedBoost() {
-  const btn = document.getElementById("btn-master-boost");
-  btn.innerText = "⚡ Boosting...";
-  const res = await window.pywebview.api.execute_speed_boost();
-  btn.innerText = "⚡ Boost Complete!";
-  showFeedback(`Speed Boost Applied: ${res.dns_message} | ${res.tcp_message}`);
-  setTimeout(() => { btn.innerText = "⚡ 1-Click Speed Boost"; }, 2500);
-}
 
 async function handleDnsBenchmark() {
   showFeedback("Running live DNS benchmark across Google, Cloudflare, Quad9, and OpenDNS...");
@@ -1195,76 +1166,6 @@ window.executeSpeedTest = async function() {
   }
 };
 
-// In-App Auto-Updater Handlers
-window.handleCheckUpdates = async function(manual = false) {
-  const dot = document.getElementById("update-indicator-dot");
-  const text = document.getElementById("update-status-text");
-  if (!window.pywebview?.api) return;
-
-  if (manual) {
-    showFeedback("🔍 Checking for updates...");
-  }
-
-  try {
-    const res = await window.pywebview.api.check_for_updates();
-    if (res && res.has_update) {
-      if (dot) dot.className = "dot dot-cyan";
-      if (text) text.innerText = "Update Ready";
-      const titleEl = document.getElementById("update-banner-title");
-      const msgEl = document.getElementById("update-banner-msg");
-      if (titleEl) titleEl.innerText = `⚡ NetGuardian Update Available (${res.latest_version})`;
-      if (msgEl) msgEl.innerText = res.message || "A new update is ready. Click below to install and restart seamlessly.";
-      document.getElementById("update-available-banner")?.classList.remove("hidden");
-      if (manual) {
-        showFeedback(`⚡ NetGuardian ${res.latest_version} is ready! Click "1-Click Update & Restart" in the banner.`);
-      }
-    } else {
-      if (dot) dot.className = "dot dot-green";
-      const ver = res?.latest_version || "v1.2.1";
-      if (text) text.innerText = ver;
-      if (manual) {
-        showFeedback(`✓ NetGuardian is up to date (${ver}).`);
-      }
-    }
-  } catch (e) {
-    console.error("Check update error:", e);
-    if (manual) {
-      showFeedback(`Check update error: ${e}`);
-    }
-  }
-};
-
-window.dismissUpdateBanner = function() {
-  document.getElementById("update-available-banner")?.classList.add("hidden");
-};
-
-window.handleApplyUpdate = async function() {
-  const btn = document.getElementById("btn-apply-update");
-  if (btn) {
-    btn.disabled = true;
-    btn.innerText = "⏳ Applying Update & Restarting...";
-  }
-  showFeedback("🚀 Applying update... NetGuardian will restart automatically.");
-
-  if (window.pywebview?.api) {
-    try {
-      const res = await window.pywebview.api.apply_update();
-      if (!res.success && res.error) {
-        showFeedback(`Update notice: ${res.error}`);
-        if (btn) {
-          btn.disabled = false;
-          btn.innerText = "🚀 1-Click Update & Restart";
-        }
-      }
-    } catch (e) {
-      showFeedback(`Update failed: ${e}`);
-      if (btn) {
-        btn.disabled = false;
-        btn.innerText = "🚀 1-Click Update & Restart";
-      }
-    }
-  }
-};
 
 
 // Progressive 3-Tier UI Toggle (Everyday Simple <-> Advanced Technical)

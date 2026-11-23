@@ -171,7 +171,9 @@ t(elements["dhcp-name-status"].className.includes("warn"), "failure styled as a 
 console.log("\n=== KICK FLOW CONTRACT ===\n");
 t(js.includes("get_router_capabilities"), "kick flow checks router capability");
 t(js.includes("kick_device_router"), "kick flow calls the real router endpoint");
-t(js.includes("fell_back"), "kick flow keeps the honest fallback path");
+t(js.includes('res.error === "no_credentials"') && js.includes("openRouterLoginModal()"),
+  "no router login -> says NOT blocked and offers the login");
+t(!js.includes("api.block_device("), "no PC-only firewall 'block' remains");
 
 // ===================================================================
 // Sprint 7: Simple Mode app limiting + router login modal
@@ -230,8 +232,15 @@ t(elements["hogs-count-badge"].innerText.includes("9 Monitored"), "badge says 9 
 // empty state must not claim anything
 isAdvancedMode = false;
 updateTopHogsUI([]);
-t(document.getElementById("hogs-container").innerHTML.includes("No background apps"),
+t(document.getElementById("hogs-container").innerHTML.includes("No app is using the internet"),
   "empty list -> honest empty state");
+window.__ngAppsStatus = { state: "needs_admin" };
+updateTopHogsUI([]);
+t(document.getElementById("hogs-container").innerHTML.includes("click Yes when Windows asks"),
+  "no admin -> explains how to allow it, shows no numbers");
+window.__ngAppsStatus = null;
+t(!js.includes("pause_network_app") && !js.includes("execute_speed_boost") &&
+  !js.includes("check_for_updates"), "Pause, Speed Boost and dev updater are gone");
 
 // ===================================================================
 console.log("\n=== ROUTER LOGIN MODAL ===\n");

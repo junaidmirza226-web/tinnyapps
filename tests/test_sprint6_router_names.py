@@ -116,8 +116,36 @@ class MockRouter(RouterClient):
             return 200, f"<table>{body}</table>"
         return 404, ""
 
-# -- honest router: block is confirmed --
+# Phase 1: the Huawei MAC-filter URLs this mock used to fake return 404 on a
+# real HS8145C5, so Huawei Kick now refuses honestly and writes nothing.
 r = MockRouter(honest=True)
+res = r.block_device("AA-BB-CC-DD-EE-FF")
+t(res["ok"] is False and res["error"] == "unsupported_model",
+  "Huawei Kick refuses honestly (not built on real endpoints yet)", res.get("error"))
+t(len(r.writes) == 0 and not r.blacklist, "and sends no write to the router")
+
+
+class TendaMock(RouterClient):
+    """Tenda-style whole-list blacklist. honest=False accepts writes but ignores them."""
+    def __init__(self, honest=True):
+        super().__init__("192.168.0.1", username="admin", password="pw", vendor="tenda")
+        self.honest, self.blacklist, self.writes = honest, set(), []
+
+    def _request(self, path, data=None, headers=None, method=None):
+        if path == "/goform/getBlackList":
+            return 200, "\n".join(sorted(self.blacklist))
+        if path == "/goform/setBlackList":
+            self.writes.append(data)
+            if self.honest:
+                import urllib.parse
+                q = urllib.parse.parse_qs((data or b"").decode())
+                lines = q.get("blackList", [""])[0].split("\n")[1:]
+                self.blacklist = {normalize_mac(m) for m in lines if m}
+            return 200, "ok"
+        return 404, ""
+
+
+r = TendaMock(honest=True)
 res = r.block_device("AA-BB-CC-DD-EE-FF")
 t(res["ok"] is True, "honest router -> block reported ok")
 t(res["verified"] is True, "honest router -> verified by read-back", res.get("error"))
@@ -125,7 +153,7 @@ t("aa:bb:cc:dd:ee:ff" in r.blacklist, "MAC actually in the router blacklist")
 t(len(r.writes) == 1, "exactly one write issued")
 
 # -- dishonest router: write accepted, silently ignored --
-r2 = MockRouter(honest=False)
+r2 = TendaMock(honest=False)
 res2 = r2.block_device("aa:bb:cc:dd:ee:ff")
 t(res2["ok"] is False, "ignored write is NOT reported as blocked")
 t(res2["error"] == "unverified", "reported as 'unverified'", res2.get("error"))
@@ -139,10 +167,14 @@ t(MockRouter().block_device("garbage")["error"] == "no_mac", "invalid MAC refuse
 # -- refuses unknown vendor --
 r4 = RouterClient("192.168.100.1", username="a", password="b", vendor="mystery")
 t(r4.block_device("aa:bb:cc:dd:ee:ff")["error"] == "unsupported_vendor", "unknown vendor refused")
-# -- unblock --
-r5 = MockRouter(); r5.blacklist.add("aa:bb:cc:dd:ee:ff")
+# -- unblock (Tenda: removes only this MAC) --
+r5 = TendaMock(); r5.blacklist = {"aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"}
 un = r5.unblock_device("aa:bb:cc:dd:ee:ff")
-t(un["ok"] is True, "unblock accepted by router", un.get("error"))
+t(un["ok"] is True and r5.blacklist == {"11:22:33:44:55:66"},
+  "unblock removes only that device", un.get("error"))
+un_hw = MockRouter().unblock_device("aa:bb:cc:dd:ee:ff")
+t(un_hw["ok"] is False and un_hw["error"] == "unsupported_model",
+  "Huawei unblock refuses honestly instead of wiping the list")
 
 # =====================================================================
 print("\n=== 5. DHCP NAME CACHE (never blocks the UI) ===\n")
