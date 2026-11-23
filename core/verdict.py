@@ -83,8 +83,9 @@ def _idle_by_own_traffic(bandwidth: Dict[str, Any], wifi: Dict[str, Any]) -> Opt
     ceiling = usable_ceiling_mbps(wifi)
     if not ceiling:
         return None
+    # The telemetry field is named *_bps but holds BYTES per second.
     total_mbps = ((_num(bandwidth.get("download_bps")) or 0.0) +
-                  (_num(bandwidth.get("upload_bps")) or 0.0)) / 1e6
+                  (_num(bandwidth.get("upload_bps")) or 0.0)) * 8 / 1e6
     if total_mbps <= 0.0 and (_num(bandwidth.get("download_bps")) is None):
         return None      # counters not reporting yet - do not guess
     return (total_mbps / ceiling) < IDLE_UTILISATION
@@ -94,11 +95,16 @@ def _evidence_line(label: str, value: str) -> Dict[str, str]:
     return {"label": label, "value": value}
 
 
-def build_verdict(stages: Dict[str, Any],
+def _build_core(stages: Dict[str, Any],
                   bandwidth: Dict[str, Any],
                   wifi: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Returns {headline, detail, tone, confidence, evidence[], remedy}.
+    Returns {headline, detail, tone, confidence, evidence[], remedy, blame, nodes}.
+
+    blame: "pc" | "wifi" | "isp" | "none" | "unknown" - which leg of
+    This PC -> Your Wi-Fi -> Internet Company the evidence points at.
+    nodes: {"pc"|"wifi"|"isp": "ok"|"slow"|"unknown"} for the 3-box strip.
+    A leg is only "ok" when a measurement supports it; otherwise "unknown".
 
     tone: good | warn | bad | neutral   (drives UI colour)
     remedy: an object the UI can turn into one button, or None.
@@ -118,7 +124,7 @@ def build_verdict(stages: Dict[str, Any],
     ceiling = usable_ceiling_mbps(wifi)
     down_bps = _num(bandwidth.get("download_bps"))
     up_bps = _num(bandwidth.get("upload_bps"))
-    down_mbps = (down_bps or 0.0) / 1e6
+    down_mbps = (down_bps or 0.0) * 8 / 1e6      # bytes/s -> megabits/s
 
     evidence: List[Dict[str, str]] = [
         _evidence_line("Wi-Fi signal", f"{int(signal)}%" if signal is not None else "unknown"),
@@ -140,6 +146,7 @@ def build_verdict(stages: Dict[str, Any],
             "tone": "bad",
             "confidence": "high",
             "evidence": evidence,
+            "blame": "unknown",
             "remedy": None,
         }
 
@@ -154,6 +161,7 @@ def build_verdict(stages: Dict[str, Any],
             "tone": "bad",
             "confidence": "high",
             "evidence": evidence,
+            "blame": "isp",
             "remedy": {"kind": "isp_report", "label": "📄 Make an ISP report"},
         }
 
@@ -169,6 +177,7 @@ def build_verdict(stages: Dict[str, Any],
             "tone": "warn",
             "confidence": "high",
             "evidence": evidence,
+            "blame": "wifi",
             "remedy": {"kind": "wifi_tips", "label": "📶 How to fix weak signal"},
         }
 
@@ -183,6 +192,7 @@ def build_verdict(stages: Dict[str, Any],
             "tone": "warn",
             "confidence": "high",
             "evidence": evidence,
+            "blame": "wifi",
             "remedy": None,
         }
 
@@ -194,6 +204,7 @@ def build_verdict(stages: Dict[str, Any],
             "tone": "bad",
             "confidence": "high",
             "evidence": evidence,
+            "blame": "isp",
             "remedy": {"kind": "isp_report", "label": "📄 Make an ISP report"},
         }
 
@@ -205,6 +216,7 @@ def build_verdict(stages: Dict[str, Any],
             "tone": "bad",
             "confidence": "high",
             "evidence": evidence,
+            "blame": "isp",
             "remedy": {"kind": "isp_report", "label": "📄 Make an ISP report"},
         }
 
@@ -226,6 +238,7 @@ def build_verdict(stages: Dict[str, Any],
                 "tone": "warn",
                 "confidence": "medium",
                 "evidence": evidence,
+                "blame": "wifi",
                 "remedy": {"kind": "wifi_tips", "label": "📶 What to do about it"},
             }
 
@@ -238,6 +251,7 @@ def build_verdict(stages: Dict[str, Any],
                 "tone": "warn",
                 "confidence": "high",
                 "evidence": evidence,
+                "blame": "pc",
                 "remedy": {"kind": "apps", "label": "🔥 Show the busiest apps"},
             }
 
@@ -250,6 +264,7 @@ def build_verdict(stages: Dict[str, Any],
             "tone": "warn",
             "confidence": "low",
             "evidence": evidence,
+            "blame": "wifi",
             "remedy": {"kind": "wifi_tips", "label": "📶 What to try"},
         }
 
@@ -271,6 +286,7 @@ def build_verdict(stages: Dict[str, Any],
             "tone": "good",
             "confidence": "high",
             "evidence": evidence,
+            "blame": "none",
             "remedy": None,
         }
 
@@ -284,5 +300,53 @@ def build_verdict(stages: Dict[str, Any],
         "tone": "neutral",
         "confidence": "low",
         "evidence": evidence,
+        "blame": "unknown",
         "remedy": None,
     }
+
+
+def _leg_status(blame: str, stages: Dict[str, Any], bandwidth: Dict[str, Any],
+                wifi: Dict[str, Any]) -> Dict[str, str]:
+    """Per-box status for the 3-box strip. "ok" needs a supporting measurement."""
+    stages = stages or {}
+    hop1 = _num((stages.get("hop1") or {}).get("ms"))
+    hop3 = _num((stages.get("hop3") or {}).get("ms"))
+    hop4 = _num((stages.get("hop4") or {}).get("ms"))
+
+    # Wi-Fi box: the PC -> router leg.
+    if blame == "wifi":
+        wifi_s = "slow"
+    elif hop1 is None:
+        wifi_s = "unknown"
+    else:
+        wifi_s = "ok" if hop1 <= H1_WARN else "unknown"
+
+    # Internet company box: router -> world.
+    if blame == "isp":
+        isp_s = "slow"
+    elif hop4 is None:
+        isp_s = "unknown"
+    elif hop4 <= H4_WARN and (hop3 is None or hop3 <= H3_WARN):
+        isp_s = "ok"
+    else:
+        isp_s = "unknown"
+
+    # This PC box: not the cause unless the verdict says so.
+    if blame == "pc":
+        pc_s = "slow"
+    elif hop1 is not None and hop1 <= H1_WARN:
+        pc_s = "ok"
+    elif hop1 is not None and _idle_by_own_traffic(bandwidth or {}, wifi or {}) is True:
+        pc_s = "ok"
+    else:
+        pc_s = "unknown"
+    return {"pc": pc_s, "wifi": wifi_s, "isp": isp_s}
+
+
+def build_verdict(stages: Dict[str, Any],
+                  bandwidth: Dict[str, Any],
+                  wifi: Dict[str, Any]) -> Dict[str, Any]:
+    """Public entry point: the verdict plus blame/nodes for the main screen."""
+    result = _build_core(stages, bandwidth, wifi)
+    result["nodes"] = _leg_status(result.get("blame", "unknown"), stages, bandwidth, wifi)
+    return result

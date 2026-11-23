@@ -95,11 +95,13 @@ function showUpdateState(r) {
   txt.classList.add("hidden");
   if (!r || r.state !== "available") return;   // offline / no release / up to date: stay quiet
   if (r.can_install) {
-    btn.textContent = "⬆ Update available (v" + r.latest + ") - click to install";
+    btn.textContent = "↑ Update available";
+    btn.title = "Install NetGuardian v" + r.latest + ": downloads it, checks it is genuine, then restarts the app";
     btn.disabled = false;
     btn.classList.remove("hidden");
   } else {
-    txt.textContent = "Update available (v" + r.latest + ") - install it from the app, not from source";
+    txt.textContent = "Update v" + r.latest + " is out (install it from the app)";
+    txt.title = "Update available (v" + r.latest + ") - install it from the app, not from source";
     txt.classList.remove("hidden");
   }
 }
@@ -116,11 +118,11 @@ async function installUpdate() {
   const txt = document.getElementById("update-status-text");
   if (!btn || btn.disabled || !window.pywebview?.api?.apply_update) return;
   btn.disabled = true;
-  btn.textContent = "Downloading and checking the update...";
+  btn.textContent = "Downloading…";
   try {
     const r = await window.pywebview.api.apply_update();
     if (r && r.ok) {
-      btn.textContent = "Restarting NetGuardian...";
+      btn.textContent = "Restarting…";
       return;
     }
     btn.classList.add("hidden");
@@ -131,23 +133,20 @@ async function installUpdate() {
     setTimeout(() => checkForUpdates(), 60000);
   } catch (e) {
     btn.disabled = false;
-    btn.textContent = "Update failed - click to try again";
+    btn.textContent = "Update failed - try again";
   }
 }
 
 async function checkRouterStatus() {
-  if (!window.pywebview?.api) return;
-  try {
-    const r = await window.pywebview.api.get_router_status();
-    const badge = document.getElementById("badge-router-status");
-    if (r && badge && r.learned) {
-      badge.innerHTML = `<span class="dot dot-green"></span> ROUTER: ${escapeHtml(r.model.toUpperCase())} (LINKED)`;
-      badge.title = `${r.model} Learned & Linked. Click to open Console.`;
-    }
-  } catch (e) {}
+  // The pill reflects the real state: "linked" only when a router login is saved.
+  await refreshRouterLoginButtonState();
 }
 
 function setupEventListeners() {
+  if (window.__ngListenersBound) return;      // called from two start-up paths
+  window.__ngListenersBound = true;
+  document.getElementById("hogs-container")?.addEventListener("click", handleAppsClick);
+  document.getElementById("devices-container")?.addEventListener("click", handleDevicesClick);
   // Speed Test Modal
   document.getElementById("btn-open-speedtest")?.addEventListener("click", () => openSpeedTestModal());
 
@@ -155,7 +154,7 @@ function setupEventListeners() {
   document.getElementById("btn-launch-pill")?.addEventListener("click", () => launchFloatingPill());
 
   // Airtime Contention Warning Buttons
-  document.getElementById("btn-pause-hog")?.addEventListener("click", () => handleTerminateHog());
+  document.getElementById("btn-pause-hog")?.addEventListener("click", () => handlePauseHog());
   document.getElementById("btn-dismiss-warning")?.addEventListener("click", () => {
     document.getElementById("traffic-warning-box")?.classList.add("hidden");
   });
@@ -182,17 +181,20 @@ async function pollRealtimeData() {
     updateRelayStagesUI(data.relay_stages);
     updateWifiUI(data.wifi);
     updateTrafficWarningUI(data.traffic_alert);
-    updateHeroVerdictUI(data.relay_stages, data.bandwidth, data.wifi, data.verdict);
     if (data.top_apps) {
       window.__ngLastApps = data.top_apps;
       window.__ngAppsStatus = data.top_apps_status || null;
+    }
+    updateHeroVerdictUI(data.relay_stages, data.bandwidth, data.wifi, data.verdict);
+    if (data.top_apps) {
       // Readable list: redraw at most every 3 s, and never while the mouse is
       // over it (so the user can read a row and click its button).
       const list = document.getElementById("hogs-container");
       const hovering = list && list.matches(":hover");
       const nowMs = Date.now();
-      if (!hovering && nowMs - (window.__ngAppsDrawnAt || 0) >= APPS_REDRAW_MS) {
+      if ((!hovering || window.__ngAppsForceRedraw) && nowMs - (window.__ngAppsDrawnAt || 0) >= APPS_REDRAW_MS) {
         window.__ngAppsDrawnAt = nowMs;
+        window.__ngAppsForceRedraw = false;
         updateTopHogsUI(data.top_apps);
       }
     }
@@ -222,39 +224,90 @@ let lastPlanCheck = 0;
 // measured, and `|| "0.0 KB/s"` claimed zero traffic when the counter had
 // simply not reported yet. Both are gone.
 
-const VERDICT_ICONS = { good: "🟢", warn: "🟡", bad: "🔴", neutral: "⚪" };
+const PILL_TEXT = { good: "All good", warn: "Slowdown found", bad: "Problem found", neutral: "Checking…" };
 
 // Kept as a fallback for the split second before the first verdict arrives.
 function legacyStagesToText(stages) {
   const h1 = stages?.hop1?.ms;
   const h4 = stages?.hop4?.ms;
   if (h1 == null && h4 == null) {
-    return { icon: "🔴", head: "Connection Disconnected", sub: "Cannot reach your router or the internet." };
+    return { tone: "bad", head: "Connection Disconnected", sub: "Cannot reach your router or the internet." };
   }
-  return { icon: "⚪", head: "Measuring your connection…", sub: "First readings arrive in a few seconds." };
+  return { tone: "neutral", head: "Measuring your connection…", sub: "First readings arrive in a few seconds." };
+}
+
+// The one app worth pausing: the busiest one that is allowed to be paused.
+function busiestPausableApp() {
+  const apps = window.__ngLastApps || [];
+  return apps.find((a) => !a.is_paused && a.can_stop !== false &&
+                          ((a.download_bps || 0) + (a.upload_bps || 0)) > 0) || null;
+}
+
+// "This PC -> Your Wi-Fi -> Internet company". Each box comes from verdict.nodes,
+// which the backend only marks "ok" when a measurement supports it.
+function renderBlameStrip(verdict) {
+  const nodes = (verdict && verdict.nodes) || {};
+  const words = {
+    pc:   { ok: "Fine", slow: "Busy now", unknown: "Not sure yet" },
+    wifi: { ok: "Fine", slow: "Slow now", unknown: "Not sure yet" },
+    isp:  { ok: "Fine", slow: "Slow now", unknown: "Not sure yet" },
+  };
+  ["pc", "wifi", "isp"].forEach((key) => {
+    const box = document.getElementById("blame-" + key);
+    const label = document.getElementById("blame-" + key + "-status");
+    const state = nodes[key] === "ok" || nodes[key] === "slow" ? nodes[key] : "unknown";
+    if (box) box.dataset.state = state;
+    if (label) {
+      label.innerText = !verdict ? "Checking…"
+        : (state === "slow" && verdict.tone === "bad" && key !== "pc") ? "Problem"
+        : words[key][state];
+    }
+  });
+}
+
+// ONE primary button, chosen from the verdict's remedy and real app data.
+function remedyPresentation(verdict) {
+  const r = verdict && verdict.remedy;
+  if (!r || !r.kind) return null;
+  if (r.kind === "apps") {
+    const app = busiestPausableApp();
+    return app ? { label: `Pause ${app.name}`, kind: "apps", app: app.name }
+               : { label: "See which apps are busy", kind: "apps", app: "" };
+  }
+  if (r.kind === "wifi_tips") return { label: "See quick Wi-Fi fixes", kind: "wifi_tips", app: "" };
+  if (r.kind === "isp_report") {
+    return { label: "Create a report for your internet company", kind: "isp_report", app: "" };
+  }
+  return r.label ? { label: r.label, kind: r.kind, app: "" } : null;
 }
 
 function renderVerdict(verdict, stages) {
-  const iconEl = document.getElementById("hero-status-icon");
+  const card = document.getElementById("verdict");
+  const pillText = document.getElementById("verdict-pill-text");
   const headEl = document.getElementById("hero-headline");
   const subEl = document.getElementById("hero-subline");
   const confEl = document.getElementById("verdict-confidence");
   const remedyEl = document.getElementById("btn-verdict-remedy");
-  if (!iconEl || !headEl || !subEl) return;
+  if (!headEl || !subEl) return;
 
   if (!verdict || !verdict.headline) {
     const fb = legacyStagesToText(stages);
-    iconEl.innerText = fb.icon;
+    if (card) card.className = `card verdict-card state-${fb.tone}`;
+    if (pillText) pillText.innerText = PILL_TEXT[fb.tone];
     headEl.innerText = fb.head;
     subEl.innerText = fb.sub;
     if (confEl) { confEl.className = "verdict-confidence low"; confEl.innerText = "Measuring"; }
     if (remedyEl) remedyEl.classList.add("hidden");
+    renderBlameStrip(null);
     return;
   }
 
-  iconEl.innerText = VERDICT_ICONS[verdict.tone] || "⚪";
+  const tone = PILL_TEXT[verdict.tone] ? verdict.tone : "neutral";
+  if (card) card.className = `card verdict-card state-${tone}`;
+  if (pillText) pillText.innerText = PILL_TEXT[tone];
   headEl.innerText = verdict.headline;
   subEl.innerText = verdict.detail || "";
+  renderBlameStrip(verdict);
 
   if (confEl) {
     const conf = verdict.confidence || "low";
@@ -269,13 +322,16 @@ function renderVerdict(verdict, stages) {
   }
 
   if (remedyEl) {
-    if (verdict.remedy && verdict.remedy.label) {
+    const rem = remedyPresentation(verdict);
+    if (rem) {
       remedyEl.classList.remove("hidden");
-      remedyEl.innerText = verdict.remedy.label;
-      remedyEl.dataset.kind = verdict.remedy.kind || "";
+      remedyEl.innerText = rem.label;
+      remedyEl.dataset.kind = rem.kind;
+      remedyEl.dataset.app = rem.app;
     } else {
       remedyEl.classList.add("hidden");
       remedyEl.dataset.kind = "";
+      remedyEl.dataset.app = "";
     }
   }
 
@@ -316,21 +372,30 @@ window.toggleVerdictEvidence = function() {
   }
 };
 
+window.openWifiFixesModal = function() {
+  document.getElementById("wifi-fixes-modal")?.classList.remove("hidden");
+};
+window.closeWifiFixesModal = function() {
+  document.getElementById("wifi-fixes-modal")?.classList.add("hidden");
+};
+
 // Every remedy must lead somewhere real, or it should not be shown at all.
 window.handleVerdictRemedy = function() {
   const btn = document.getElementById("btn-verdict-remedy");
   const kind = btn?.dataset.kind || "";
+  const appName = btn?.dataset.app || "";
 
   if (kind === "isp_report") {
     handleExportIspReport();
   } else if (kind === "wifi_tips") {
-    showFeedback("📶 Try in this order: 1) switch to the 5 GHz network if your router " +
-                 "broadcasts one, 2) move closer to the router, 3) pause big downloads " +
-                 "on other devices. NetGuardian re-measures automatically.");
+    openWifiFixesModal();
   } else if (kind === "apps") {
-    const card = document.querySelector(".hogs-card");
-    card?.scrollIntoView({ behavior: "smooth", block: "center" });
-    showFeedback("🔥 Stop the busiest app below and watch the delay drop.");
+    if (appName) {
+      pauseApp(appName);
+    } else {
+      document.querySelector(".hogs-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      showFeedback("Pause or stop the busiest app below and watch the delay drop.");
+    }
   }
 };
 
@@ -344,25 +409,56 @@ async function updateHeroVerdictUI(stages, bw, wifi, verdict) {
   }
 }
 
+// Plain-English plan line. Each sentence comes straight from the backend's
+// bottleneck classification; the long technical text stays in the tooltip.
+const PLAN_NOTES = {
+  CLEAN: ["Your Wi-Fi can carry your whole plan.", "text-green"],
+  BORDERLINE: ["Your Wi-Fi is right at the edge of your plan speed.", "text-amber"],
+  WIFI: ["From here, your Wi-Fi can't carry your full plan speed.", "text-red"],
+  UNKNOWN: ["Can't tell yet whether your Wi-Fi can carry your plan.", "text-amber"],
+  DISCONNECTED: ["Wi-Fi isn't connected, so this can't be checked.", "text-amber"],
+};
+
 async function updatePlanDiagnosticUI() {
   if (!window.pywebview?.api) return;
   try {
     const diag = await window.pywebview.api.get_plan_diagnostic();
     if (!diag) return;
-    const btnPlan = document.getElementById("btn-edit-plan");
+    window.__ngPlanMbps = diag.plan_mbps;
+    const valueEl = document.getElementById("plan-value");
     const descPlan = document.getElementById("hero-plan-desc");
-    if (btnPlan) btnPlan.innerText = `${diag.plan_mbps} Mbps Plan ✏️`;
+    if (valueEl && !window.__ngPlanEditing) valueEl.innerText = `${diag.plan_mbps} Mbps`;
     if (descPlan) {
-      descPlan.innerText = diag.verdict || "Headroom calculated.";
-      // Colour-code the plan verdict so a borderline link is visibly amber, not green
-      const tone = diag.bottleneck === "WIFI" || diag.bottleneck === "DISCONNECTED"
-        ? "text-red"
-        : diag.bottleneck === "BORDERLINE" || diag.bottleneck === "UNKNOWN"
-          ? "text-amber"
-          : "text-green";
-      descPlan.className = `plan-bar-desc ${tone}`;
+      const note = PLAN_NOTES[diag.bottleneck] || PLAN_NOTES.UNKNOWN;
+      descPlan.innerText = note[0];
+      descPlan.className = `plan-note ${note[1]}`;
+      descPlan.title = diag.verdict || "";
     }
+    updatePlanUse();
   } catch (e) {}
+}
+
+// "This PC is using about N% of your plan": only when both numbers are real.
+function updatePlanUse() {
+  const text = document.getElementById("plan-use-text");
+  const fill = document.getElementById("plan-use-fill");
+  if (!text || !fill) return;
+  const dlBytes = window.__ngLastDlBytes;
+  const plan = window.__ngPlanMbps;
+  if (dlBytes == null || !plan) {
+    text.innerText = "Waiting for a reading…";
+    fill.style.width = "0%";
+    return;
+  }
+  const pct = Math.min(100, Math.round(((dlBytes * 8) / 1e6 / plan) * 100));
+  text.innerText = `This PC is using about ${pct}% of your plan`;
+  fill.style.width = `${pct}%`;
+}
+
+// The telemetry fields are named *_bps but hold BYTES per second.
+function mbpsParts(bytesPerSec) {
+  if (bytesPerSec == null || isNaN(bytesPerSec)) return { num: "—", unit: "" };
+  return { num: ((bytesPerSec * 8) / 1e6).toFixed(1), unit: "Mbps" };
 }
 
 function updateBandwidthUI(bw) {
@@ -374,10 +470,16 @@ function updateBandwidthUI(bw) {
   const ulEl = document.getElementById("live-ul-text");
   if (dlEl) dlEl.innerText = dl;
   if (ulEl) ulEl.innerText = ul;
-  const heroDl = document.getElementById("hero-live-dl");
-  const heroUl = document.getElementById("hero-live-ul");
-  if (heroDl) heroDl.innerText = dl;
-  if (heroUl) heroUl.innerText = ul;
+
+  const dlM = mbpsParts(bw.download_formatted ? bw.download_bps : null);
+  const ulM = mbpsParts(bw.upload_formatted ? bw.upload_bps : null);
+  const setText = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+  setText("hero-live-dl", dlM.num);
+  setText("hero-live-dl-unit", dlM.unit);
+  setText("hero-live-ul", ulM.num);
+  setText("hero-live-ul-unit", ulM.unit);
+  window.__ngLastDlBytes = bw.download_formatted ? bw.download_bps : null;
+  updatePlanUse();
 }
 
 function updateRelayStagesUI(stages) {
@@ -461,17 +563,17 @@ function updateRelayStagesUI(stages) {
   diagText.innerText = stages.diagnosis || "All stages clean.";
   if (stages.overall_status === "healthy") {
     diagBox.className = "diagnosis-bar diagnosis-green";
-    diagIcon.innerText = "🟢";
+    diagIcon.className = "dot dot-green";
     overallBadge.className = "badge badge-green";
     overallBadge.innerText = stages.total_rtt_ms ? `Ping: ${Math.round(stages.total_rtt_ms)} ms` : "Fast";
   } else if (stages.overall_status === "warning") {
     diagBox.className = "diagnosis-bar diagnosis-amber";
-    diagIcon.innerText = "🟡";
+    diagIcon.className = "dot dot-amber";
     overallBadge.className = "badge badge-amber";
     overallBadge.innerText = "Lag Detected";
   } else {
     diagBox.className = "diagnosis-bar diagnosis-red";
-    diagIcon.innerText = "🔴";
+    diagIcon.className = "dot dot-red";
     overallBadge.className = "badge badge-red";
     overallBadge.innerText = "Disconnected";
   }
@@ -516,12 +618,13 @@ function updateWifiUI(wifi) {
     sigText.innerText = `${wifi.signal_percent}% (${wifi.signal_health || "Active"})`;
     sigBar.style.width = `${wifi.signal_percent}%`;
     sigBar.className = wifi.signal_percent > 65 ? "progress-fill fill-green" : (wifi.signal_percent > 40 ? "progress-fill fill-amber" : "progress-fill fill-red");
+    sigText.className = wifi.signal_percent > 65 ? "text-green" : (wifi.signal_percent > 40 ? "text-amber" : "text-red");
 
     phyText.innerText = wifi.phy_type || "802.11";
     rxText.innerText = `${wifi.rx_mbps} Mbps`;
     txText.innerText = `${wifi.tx_mbps} Mbps`;
     bssidText.innerText = wifi.bssid || "Auto";
-    ceilingVal.innerHTML = `<span class="text-green font-bold">${wifi.calculated_ceiling_mbps || 0} Mbps</span> <span style="font-size: 11px; color: #94a3b8; font-weight: normal;">(${wifi.calculated_ceiling_mbytes || "0 MB/s"})</span>`;
+    ceilingVal.innerText = `${wifi.calculated_ceiling_mbps || 0} Mbps (${wifi.calculated_ceiling_mbytes || "0 MB/s"})`;
     // Issue 5: show the arithmetic so the ceiling is never a mystery number
     const ceilingSubEl = document.getElementById("wifi-ceiling-sub");
     if (ceilingSubEl) {
@@ -551,13 +654,15 @@ function updateTrafficWarningUI(alertData) {
 
   if (alertData && alertData.alert) {
     activeHogApp = alertData.app_name;
+    window.__ngHogName = alertData.app_name;
     box.classList.remove("hidden");
     title.innerText = `${alertData.app_name} is using a lot of internet`;
     msg.innerText = alertData.message;
-    btnPause.innerText = `🛑 Stop ${alertData.app_name}`;
+    btnPause.innerText = `Pause ${alertData.app_name}`;
     btnPause.classList.toggle("hidden", alertData.can_stop === false);
   } else {
     activeHogApp = null;
+    window.__ngHogName = null;
     box.classList.add("hidden");
   }
 }
@@ -595,11 +700,16 @@ function updateTopHogsUI(apps) {
       msg = `Could not read app internet use from Windows. ${st.message || ""}`;
     }
     container.innerHTML = `<div class="loading-state">${escapeHtml(msg)}</div>`;
-    if (countBadge) countBadge.innerText = (st.state === "running" || !st.state) ? "0 Active" : "Unavailable";
+    if (countBadge) {
+      const ok = st.state === "running" || !st.state;
+      countBadge.innerText = ok ? "0 active" : "Unavailable";
+      countBadge.className = ok ? "count-pill neutral" : "count-pill warn";
+    }
     return;
   }
 
   if (countBadge) {
+    countBadge.className = "count-pill";
     countBadge.innerText = isAdvancedMode
       ? `${total} Monitored`
       : `Top ${visible.length} of ${total}`;
@@ -609,37 +719,36 @@ function updateTopHogsUI(apps) {
 
   visible.forEach(app => {
     const row = document.createElement("div");
-    row.className = "hog-row";
+    const isHog = !app.is_paused && !!window.__ngHogName && app.name === window.__ngHogName;
+    row.className = "list-row hog-row" + (app.is_paused ? " is-paused" : isHog ? " is-hogging" : "");
 
     const pid = app.pid || (app.pids && app.pids[0]) || 0;
     const name = escapeHtml(app.name || "App");
 
-    let statusPill = "";
+    const badge = app.is_paused
+      ? `<span class="badge badge-paused">Internet paused</span>`
+      : (isHog ? `<span class="badge badge-hog">Using a lot</span>` : "");
+
+    let actions;
     if (app.is_paused) {
-      statusPill = `<span class="device-tag tag-unknown" style="font-size: 10px;">⏸️ Internet paused</span>`;
-    } else if (app.download_bps > 20480 || app.upload_bps > 20480) {
-      statusPill = `<span class="device-tag tag-blocked" style="font-size: 10px;">🔥 Active Bandwidth</span>`;
+      actions = `<button type="button" class="btn btn-sm btn-soft btn-resume-app" data-act="resume" data-name="${name}" title="Turn ${name}'s internet back on">Resume</button>`;
+    } else if (app.can_stop === false) {
+      actions = `<span class="badge-protected" title="Windows needs this app, so it can't be paused or closed">Protected</span>`;
     } else {
-      statusPill = `<span class="device-status-badge status-online" style="font-size: 10px;">🟢 Normal</span>`;
+      actions =
+        `<button type="button" class="btn btn-sm btn-pause-app" data-act="pause" data-name="${name}" title="Switch off ${name}'s internet. The app stays open.">Pause</button>` +
+        `<button type="button" class="btn btn-sm btn-danger-hover btn-stop-app" data-act="stop" data-name="${name}" data-pid="${pid}" title="Close ${name} completely">Stop</button>`;
     }
 
     row.innerHTML = `
-      <div class="hog-left">
-        <span class="hog-icon">${app.icon || "📦"}</span>
-        <div class="hog-info">
-          <strong class="hog-name">${name}</strong>
-          <span class="hog-meta">⬇️ ${escapeHtml(app.download_formatted)} • ⬆️ ${escapeHtml(app.upload_formatted)}</span>
+      <div class="row-left">
+        <span class="row-icon" aria-hidden="true">${app.icon || "📦"}</span>
+        <div class="row-info">
+          <div class="row-name"><span>${name}</span>${badge}</div>
+          <div class="row-meta">↓ ${escapeHtml(app.download_formatted)} · ↑ ${escapeHtml(app.upload_formatted)}</div>
         </div>
       </div>
-      <div class="hog-actions">
-        ${statusPill}
-        ${app.is_paused
-          ? `<button class="btn-resume-app" onclick="resumeApp('${name}')" title="Turn ${name}'s internet back on">▶️ Resume</button>`
-          : (app.can_stop === false ? "" :
-             `<button class="btn-pause-app" onclick="pauseApp('${name}')" title="Switch off ${name}'s internet. The app stays open.">⏸️ Pause</button>`)}
-        ${app.can_stop === false || app.is_paused ? "" :
-          `<button class="btn-stop-app" onclick="stopApp('${pid}', '${name}')" title="Close ${name} completely">🛑 Stop App</button>`}
-      </div>
+      <div class="row-actions">${actions}</div>
     `;
     container.appendChild(row);
   });
@@ -649,9 +758,31 @@ function updateTopHogsUI(apps) {
     const note = document.createElement("div");
     note.className = "hogs-simple-note";
     note.innerText = `Showing the ${visible.length} busiest apps. ` +
-                     `Turn on ⚙️ Advanced to see all ${total}.`;
+                     `Turn on Advanced to see all ${total}.`;
     container.appendChild(note);
   }
+}
+
+// One shared handler for the app buttons (names with apostrophes stay safe).
+function handleAppsClick(e) {
+  const btn = e.target.closest ? e.target.closest("button[data-act]") : null;
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const name = btn.dataset.name || "";
+  if (act === "pause") pauseApp(name);
+  else if (act === "resume") resumeApp(name);
+  else if (act === "stop") stopApp(btn.dataset.pid || "", name);
+}
+
+// Real device-list controls. Block only appears when the router can really do it.
+function handleDevicesClick(e) {
+  const btn = e.target.closest ? e.target.closest("button[data-act]") : null;
+  if (!btn) return;
+  const d = btn.dataset;
+  if (d.act === "tag") openTagModal(d.ip, d.name, d.model, d.mac);
+  else if (d.act === "block") openBlockModal(d.ip, d.mac, d.name);
+  else if (d.act === "unblock") unblockDevice(d.mac);
+  else if (d.act === "router-block") blockOnRouterPage(d.mac);
 }
 
 async function loadInitialDevices(sweepNow = false) {
@@ -661,95 +792,82 @@ async function loadInitialDevices(sweepNow = false) {
   if (!container || !window.pywebview?.api) return;
 
   if (sweepNow && scanBtn) {
-    scanBtn.innerText = "⏳ Sweeping...";
+    scanBtn.innerText = "Scanning…";
     scanBtn.disabled = true;
-    badge.innerText = "Sweeping Subnet...";
+    badge.innerText = "Scanning…";
   }
 
   try {
+    // Ask the router what it can really do, so we never offer a Block that cannot work.
+    try {
+      if (window.pywebview.api.get_router_capabilities) {
+        window.__ngCaps = await window.pywebview.api.get_router_capabilities();
+      }
+    } catch (e) { window.__ngCaps = null; }
+    const canBlock = !!(window.__ngCaps && window.__ngCaps.can_block);
+
     const devices = await window.pywebview.api.scan_devices(sweepNow);
     const onlineDevices = devices.filter(d => d.is_online !== false);
-    badge.innerText = `${onlineDevices.length} Online`;
+    badge.innerText = `${onlineDevices.length} online`;
     // Expose the live count to history sampling without another IPC call
     window.__ngDeviceCount = onlineDevices.length;
     container.innerHTML = "";
 
     if (devices.length === 0) {
-      container.innerHTML = `<div class="loading-state">No devices discovered on subnet.</div>`;
+      container.innerHTML = `<div class="loading-state">No devices found on your Wi-Fi yet.</div>`;
       return;
     }
 
     devices.forEach(d => {
       const row = document.createElement("div");
-      row.className = "device-row";
+      row.className = "list-row device-row" + (d.is_blocked ? " is-blocked" : "");
 
-      let icon = "📱";
-      let tagClass = "tag-device";
-      let tagText = "Device";
+      const icon = d.is_self ? "💻" : d.is_gateway ? "🌐"
+                 : (d.is_tagged && d.type === "router") ? "📡" : "📱";
 
-      if (d.is_self) {
-        icon = "💻";
-        tagClass = "tag-self";
-        tagText = "This PC";
-      } else if (d.is_gateway) {
-        icon = "🌐";
-        tagClass = "tag-gateway";
-        tagText = "Main Gateway";
-      } else if (d.is_tagged) {
-        icon = d.type === "router" ? "📡" : "📱";
-        tagClass = "tag-family";
-        tagText = "🟢 Family Device";
-      } else {
-        icon = "📱";
-        tagClass = "tag-unknown";
-        tagText = "🟡 Untagged / New";
+      let badgeHtml = "";
+      if (d.is_self) badgeHtml = `<span class="badge badge-this-pc">This PC</span>`;
+      else if (d.is_gateway) badgeHtml = `<span class="badge badge-router">Router</span>`;
+      else if (d.router_origin) badgeHtml = `<span class="badge badge-soft">${escapeHtml(d.router_origin)}</span>`;
+      if (d.is_blocked) badgeHtml += ` <span class="badge badge-blocked">Blocked</span>`;
+
+      const online = d.is_online !== false;
+      const statusHtml = `<span class="dot ${online ? "dot-green" : "dot-amber"}"></span>` +
+        `<span>${escapeHtml(d.uptime || (online ? "Online" : "Linked"))}</span>`;
+      const modelHtml = d.model ? `<span class="meta-dim">· ${escapeHtml(d.model)}</span>` : "";
+
+      // Plain rates only when really measured; "unavailable" dashes are Advanced-only.
+      let rate = renderLiveRate(d);
+      if (rate.includes("device-rate-idle")) rate = `<span class="adv-only">${rate}</span>`;
+      const techHtml = `<span class="adv-only meta-dim">${escapeHtml(d.ip)} • ${escapeHtml(d.mac)}${renderDiscoveryBadge(d)}</span>` +
+        `<span class="adv-only">${renderDeviceLink(d)}</span>`;
+
+      const attrs = `data-ip="${escapeHtml(d.ip)}" data-mac="${escapeHtml(d.mac || "")}" ` +
+                    `data-name="${escapeHtml(d.name || "")}" data-model="${escapeHtml(d.model || "")}"`;
+      let actions = "";
+      if (!d.is_self) {
+        actions += `<button type="button" class="link-btn" data-act="tag" ${attrs}>${d.is_tagged ? "Rename" : "Name it"}</button>`;
       }
-
-      // Router Origin Badge (Dynamic: Hotspot, Sub-Router, or Gateway)
-      let originTag = "";
-      if (d.router_origin) {
-        let tagClass = "tag-mainrouter";
-        const originLower = d.router_origin.toLowerCase();
-        if (originLower.includes("hotspot")) {
-          tagClass = "tag-subrouter";
-        } else if (originLower.includes("tenda") || originLower.includes("sub") || originLower.includes("bridge")) {
-          tagClass = "tag-subrouter";
+      const blockable = !d.is_self && !d.is_gateway && d.mac && d.mac !== "--";
+      if (blockable) {
+        if (d.is_blocked) {
+          actions += `<button type="button" class="btn btn-sm btn-soft" data-act="unblock" ${attrs} title="Let this device back onto your Wi-Fi">Unblock</button>`;
+        } else if (canBlock) {
+          actions += `<button type="button" class="btn btn-sm btn-danger-hover" data-act="block" ${attrs} title="Block this device from your Wi-Fi">Block</button>`;
+        } else {
+          actions += `<button type="button" class="link-btn" data-act="router-block" ${attrs} title="Opens your router's own page; the device address is copied for you">Block on router page</button>`;
         }
-        originTag = `<span class="device-tag ${tagClass}">${escapeHtml(d.router_origin)}</span>`;
       }
-
-      const statusTag = d.uptime
-        ? `<span class="device-status-badge status-online">🟢 ${escapeHtml(d.uptime)}</span>`
-        : (d.is_online !== false
-            ? `<span class="device-status-badge status-online">🟢 Active</span>`
-            : `<span class="device-status-badge status-linked">📡 Linked</span>`);
-
-      const showTagBtn = !d.is_self;
 
       row.innerHTML = `
-        <div class="device-left">
-          <span class="device-icon">${icon}</span>
-          <div>
-            <strong class="device-name">${escapeHtml(d.name || "Connected Device")}</strong>
-            <span class="device-sub">${escapeHtml(d.model || "")}</span>
-            <span class="device-sub-meta">${escapeHtml(d.ip)} • ${escapeHtml(d.mac)}${renderDiscoveryBadge(d)}</span>
-            ${renderLiveRate(d)}
-            ${renderRatePending(d)}
-            ${renderDeviceLink(d)}
+        <div class="row-left">
+          <span class="row-icon" aria-hidden="true">${icon}</span>
+          <div class="row-info">
+            <div class="row-name"><span>${escapeHtml(String(d.name || "Connected device").replace(/\s*\(This PC\)\s*$/i, ""))}</span>${badgeHtml}</div>
+            <div class="row-meta">${statusHtml}${modelHtml}${rate}${renderRatePending(d)}${techHtml}</div>
           </div>
         </div>
-        <div class="device-right-actions">
-          ${originTag}
-          <span class="device-tag ${tagClass}">${tagText}</span>
-          ${statusTag}
-          ${d.is_blocked ? `<span class="device-tag tag-blocked" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239,68,68,0.4);">BLOCKED</span>` : ""}
-          ${showTagBtn ? `<button class="btn-tag-device" onclick="openTagModal('${escapeHtml(d.ip)}', '${escapeHtml(d.name || "")}', '${escapeHtml(d.model || "")}', '${escapeHtml(d.mac || "")}')">${d.is_tagged ? "✏️ Tag Model" : "🏷️ Tag Family"}</button>` : ""}
-          ${(!d.is_self && !d.is_gateway && d.mac && d.mac !== "--") ? 
-            (d.is_blocked ? 
-              `<button class="btn-tag-device" onclick="unblockDevice('${escapeHtml(d.mac)}')" style="color: #10b981; border-color: rgba(16, 185, 129, 0.4);" title="Unblock this device">♻️ Unblock</button>` :
-              `<button class="btn-kick-device" onclick="openBlockModal('${escapeHtml(d.ip)}', '${escapeHtml(d.mac)}', '${escapeHtml(d.name || "Device")}')" title="Block this device from your Wi-Fi">🚫 Block</button>`)
-            : ""}
-        </div>
+        <div class="row-actions">${actions}</div>
       `;
       container.appendChild(row);
     });
@@ -757,7 +875,7 @@ async function loadInitialDevices(sweepNow = false) {
     console.error("Error loading devices:", err);
   } finally {
     if (scanBtn) {
-      scanBtn.innerText = "Scan Now";
+      scanBtn.innerText = "Scan now";
       scanBtn.disabled = false;
     }
   }
@@ -788,8 +906,8 @@ function renderDhcpNameStatus(info) {
     box.innerText = "⏳ Reading device names from your router…";
   } else if (state === "idle" || info.error === "no_credentials") {
     box.className = "dhcp-status warn";
-    box.innerText = "💡 Add your router login in Settings so phones show their real " +
-                    "names (e.g. realme-GT-6) instead of \"Smartphone\".";
+    box.innerText = "💡 Add your router login (click “Link your router” at the top) so phones show " +
+                    "their real names (e.g. realme-GT-6) instead of \"Smartphone\".";
   } else {
     box.className = "dhcp-status warn";
     box.innerText = `⚠️ Could not read the router's device list (${info.error || "unknown"}). ` +
@@ -1040,7 +1158,7 @@ window.confirmBlockDevice = async function() {
 function showRouterSetupHint() {
   const box = document.getElementById("action-feedback");
   if (box) setTimeout(() => {
-    showFeedback("💡 Tip: add your router login in Settings to make 🚫 Kick actually disconnect devices.");
+    showFeedback("Tip: click “Link your router” at the top so Block can really keep a device off your Wi-Fi.");
   }, 3200);
 }
 
@@ -1056,7 +1174,7 @@ window.unblockDevice = async function(mac) {
     } else if (res.error === "no_credentials") {
       // No router login: clear the local record and be explicit about limits.
       await window.pywebview.api.unblock_device(mac);
-      showFeedback("⚠️ Cleared locally. Add your router login in Settings so " +
+      showFeedback("⚠️ Cleared locally. Add your router login (top of the screen) so " +
                    "future blocks/unblocks apply on the router itself.");
     } else {
       showFeedback(`❌ ${res.message || "The router did not accept the unblock."}`);
@@ -1070,13 +1188,17 @@ window.unblockDevice = async function(mac) {
 
 window.executeRouterHardwareBlock = async function() {
   const mac = document.getElementById("block-device-mac").value;
+  closeBlockModal();
+  await blockOnRouterPage(mac);
+};
+
+window.blockOnRouterPage = async function(mac) {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(mac);
     }
   } catch (e) {}
-  closeBlockModal();
-  showFeedback(`📋 Copied MAC (${mac})! Opening Router MAC Filter page...`);
+  showFeedback(`Copied the device address (${mac}). Opening your router's block page…`);
   if (window.pywebview?.api) {
     await window.pywebview.api.open_router_mac_filter(mac);
   }
@@ -1115,7 +1237,7 @@ window.handleRunOptimize = async function() {
   const btn = document.getElementById("btn-opt-run");
   const out = document.getElementById("optimize-result");
   btn.disabled = true;
-  btn.innerText = "⏳ Testing… (about 20 seconds)";
+  btn.innerText = "Testing… (about 20 seconds)";
   out.innerText = "";
   try {
     const res = await window.pywebview.api.run_optimize(
@@ -1126,7 +1248,7 @@ window.handleRunOptimize = async function() {
     out.innerText = "Optimize failed: " + e;
   } finally {
     btn.disabled = false;
-    btn.innerText = "⚡ Optimize now";
+    btn.innerText = "Optimize now";
     const keep = out.innerText;
     await refreshOptimizeState();
     out.innerText = keep;
@@ -1155,6 +1277,7 @@ window.pauseApp = async function(name) {
     const res = await window.pywebview.api.pause_network_app(name);
     showFeedback(res.message);
     window.__ngAppsDrawnAt = 0;   // show the new state on the next poll
+    window.__ngAppsForceRedraw = true;
   } catch (err) {
     console.error("Pause error:", err);
   }
@@ -1167,6 +1290,7 @@ window.resumeApp = async function(name) {
     const res = await window.pywebview.api.resume_network_app(name);
     showFeedback(res.message);
     window.__ngAppsDrawnAt = 0;
+    window.__ngAppsForceRedraw = true;
   } catch (err) {
     console.error("Resume error:", err);
   }
@@ -1212,10 +1336,9 @@ async function handleOpenRouter() {
   }
 }
 
-async function handleTerminateHog() {
+async function handlePauseHog() {
   if (!activeHogApp) return;
-  const res = await window.pywebview.api.terminate_hog_app(activeHogApp);
-  showFeedback(res.message);
+  await pauseApp(activeHogApp);
   document.getElementById("traffic-warning-box")?.classList.add("hidden");
 }
 
@@ -1224,12 +1347,14 @@ async function launchFloatingPill() {
   showFeedback(res.message);
 }
 
+let feedbackTimer = null;
 function showFeedback(text) {
   const box = document.getElementById("action-feedback");
   if (!box) return;
   box.classList.remove("hidden");
   box.innerText = text;
-  setTimeout(() => { box.classList.add("hidden"); }, 5000);
+  clearTimeout(feedbackTimer);
+  feedbackTimer = setTimeout(() => { box.classList.add("hidden"); }, 5000);
 }
 
 function escapeHtml(str) {
@@ -1267,7 +1392,7 @@ window.executeSpeedTest = async function() {
   if (!window.pywebview?.api) return;
 
   btn.disabled = true;
-  btn.innerText = "⏳ Testing...";
+  btn.innerText = "Testing…";
   diagBox?.classList.add("hidden");
   pingVal.innerText = "-- ms";
   dlVal.innerText = "0.0 Mbps";
@@ -1332,7 +1457,7 @@ window.executeSpeedTest = async function() {
     statusText.innerText = "Error running speed test.";
   } finally {
     btn.disabled = false;
-    btn.innerText = "🔄 Retest Speed";
+    btn.innerText = "Test again";
   }
 };
 
@@ -1344,27 +1469,21 @@ window.executeSpeedTest = async function() {
 
 function applyAdvancedMode() {
   const sec = document.getElementById("advanced-tech-section");
-  const btn = document.getElementById("btn-toggle-advanced");
+  const sw = document.getElementById("advanced-switch");
+  const label = document.getElementById("advanced-switch-label");
 
   // Single source of truth: the wrapper holds every technical card
-  // (Wi-Fi PHY/link rates/BSSID, speed ceiling, live counters, DNS tools).
-  if (sec) {
-    if (isAdvancedMode) {
-      sec.classList.remove("hidden");
-    } else {
-      sec.classList.add("hidden");
-    }
-  }
-
-  if (btn) {
-    btn.innerText = isAdvancedMode ? "⚙️ Advanced: ON" : "⚙️ Advanced: OFF";
-    btn.classList.toggle("active", isAdvancedMode);
-    btn.setAttribute("aria-expanded", isAdvancedMode ? "true" : "false");
-  }
+  // (route map, 24-hour graph, Wi-Fi details, DNS tools).
+  if (sec) sec.classList.toggle("hidden", !isAdvancedMode);
+  if (sw) sw.checked = isAdvancedMode;
+  if (label) label.classList.toggle("is-on", isAdvancedMode);
+  document.body.classList.toggle("advanced-on", isAdvancedMode);
 }
 
 window.toggleAdvancedMode = function() {
-  isAdvancedMode = !isAdvancedMode;
+  const sw = document.getElementById("advanced-switch");
+  // The checkbox is the user's input; fall back to flipping if it is missing.
+  isAdvancedMode = sw && typeof sw.checked === "boolean" ? sw.checked : !isAdvancedMode;
   applyAdvancedMode();
   // Sprint 7: the apps card changes length between modes, so redraw it now
   // instead of waiting up to a second for the next poll.
@@ -1372,26 +1491,55 @@ window.toggleAdvancedMode = function() {
     updateTopHogsUI(window.__ngLastApps);
   }
   if (isAdvancedMode) {
-    showFeedback("Technical diagnostics & power tools unlocked.");
-  } else {
-    showFeedback("Clean view restored.");
+    document.getElementById("advanced-tech-section")?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
   }
 };
 
-// Plan vs. Reality Editor
+// Plan editor: edits right where the plan is shown (no pop-up box).
 window.promptEditPlanSpeed = async function() {
   if (!window.pywebview?.api) return;
-  try {
-    const cur = await window.pywebview.api.get_plan_speed() || 50;
-    const val = prompt("Enter your subscribed internet plan speed in Mbps (e.g. 25, 50, 100):", cur);
-    if (val && !isNaN(val)) {
-      await window.pywebview.api.set_plan_speed(parseInt(val, 10));
+  const box = document.getElementById("plan-display");
+  if (!box || window.__ngPlanEditing) return;
+  let cur = 50;
+  try { cur = (await window.pywebview.api.get_plan_speed()) || 50; } catch (e) {}
+  window.__ngPlanEditing = true;
+  box.innerHTML =
+    `<span>Your plan:</span>` +
+    `<input id="plan-input" class="plan-input" type="number" min="1" max="10000" value="${Number(cur) || 50}" aria-label="Plan speed in Mbps">` +
+    `<span>Mbps</span>` +
+    `<button type="button" class="btn btn-sm btn-primary" id="btn-save-plan">Save</button>` +
+    `<button type="button" class="btn-x" id="btn-cancel-plan" aria-label="Cancel">&times;</button>`;
+  const input = box.querySelector("#plan-input");
+  input.focus();
+  input.select();
+  const finish = () => {
+    window.__ngPlanEditing = false;
+    box.innerHTML =
+      `<span>Your plan: <strong id="plan-value">${window.__ngPlanMbps || "—"} Mbps</strong></span>` +
+      `<button type="button" class="plan-edit-btn" id="btn-edit-plan" onclick="promptEditPlanSpeed()" ` +
+      `title="Change your internet plan speed" aria-label="Change your internet plan speed">` +
+      `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>`;
+  };
+  const save = async () => {
+    const val = parseInt(input.value, 10);
+    if (!(val > 0 && val <= 10000)) { input.focus(); return; }
+    try {
+      await window.pywebview.api.set_plan_speed(val);
+      window.__ngPlanMbps = val;
+      finish();
       await updatePlanDiagnosticUI();
-      showFeedback(`Internet plan set to ${val} Mbps. Headroom diagnostic updated.`);
+      showFeedback(`Internet plan set to ${val} Mbps.`);
+    } catch (e) {
+      finish();
+      showFeedback("Could not change the plan speed.");
     }
-  } catch (e) {
-    showFeedback("Failed to update plan speed.");
-  }
+  };
+  box.querySelector("#btn-save-plan").addEventListener("click", save);
+  box.querySelector("#btn-cancel-plan").addEventListener("click", finish);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") save();
+    else if (e.key === "Escape") finish();
+  });
 };
 
 // 1-Click ISP Outage Evidence Sheet Handlers
@@ -1411,16 +1559,16 @@ async function loadOutageLogs() {
   try {
     const logs = await window.pywebview.api.get_isp_evidence_log();
     if (!logs || logs.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="3" style="text-align: center; color: #64748b; padding: 14px;">No internet outages recorded yet. Connection has been stable!</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="3" class="evidence-empty">No outages recorded yet. Your connection has been stable.</td></tr>';
       return;
     }
     tbody.innerHTML = "";
     logs.forEach(l => {
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td style="font-family: monospace; font-size: 10px; color: #94a3b8;">${escapeHtml(l.timestamp)}</td>
-        <td style="color: ${l.event_type === 'ISP_OUTAGE' ? '#f87171' : '#fbbf24'}; font-weight: 700;">${escapeHtml(l.event_type)}</td>
-        <td style="font-size: 11px;">${escapeHtml(l.details)}</td>
+        <td class="ev-time">${escapeHtml(l.timestamp)}</td>
+        <td class="${l.event_type === 'ISP_OUTAGE' ? 'ev-kind-bad' : 'ev-kind-warn'}">${escapeHtml(l.event_type)}</td>
+        <td>${escapeHtml(l.details)}</td>
       `;
       tbody.appendChild(tr);
     });
@@ -1589,7 +1737,7 @@ function renderOvernightCheck(overnight) {
       .map((r) => `${new Date(r.start * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`)
       .join(", ");
     box.className = "overnight-check bad";
-    box.innerText = `🔴 ${outages} connection drop(s) in the ${hours}${ranges ? ` (around ${ranges})` : ""} • ${avgTxt}. Tap “📄 ISP Report” to raise a ticket.`;
+    box.innerText = `🔴 ${outages} connection drop(s) in the ${hours}${ranges ? ` (around ${ranges})` : ""} • ${avgTxt}. Use “Create ISP report” above to raise a ticket.`;
   }
 }
 
@@ -1607,7 +1755,7 @@ async function refreshSparkline() {
 async function handleExportIspReport() {
   const btn = document.getElementById("btn-isp-report");
   if (!window.pywebview?.api?.export_isp_proof_report) return;
-  if (btn) { btn.disabled = true; btn.innerText = "⏳ Building…"; }
+  if (btn) { btn.disabled = true; btn.innerText = "Building…"; }
   try {
     const res = await window.pywebview.api.export_isp_proof_report();
     if (res.ok) {
@@ -1618,7 +1766,7 @@ async function handleExportIspReport() {
   } catch (e) {
     showFeedback("❌ Report export failed.");
   } finally {
-    if (btn) { btn.disabled = false; btn.innerText = "📄 ISP Report"; }
+    if (btn) { btn.disabled = false; btn.innerText = "Create ISP report"; }
   }
 }
 
@@ -1695,7 +1843,7 @@ window.handleSaveRouterLogin = async function() {
   if (!username) { setRouterLoginStatus("Enter the router username (usually admin).", "bad"); return; }
   if (!password) { setRouterLoginStatus("Enter the router password to sign in.", "bad"); return; }
 
-  if (saveBtn) { saveBtn.disabled = true; saveBtn.innerText = "⏳ Saving…"; }
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.innerText = "Saving…"; }
 
   try {
     const saved = await window.pywebview.api.save_router_credentials(username, password, vendor);
@@ -1738,7 +1886,7 @@ window.handleSaveRouterLogin = async function() {
     setRouterLoginStatus("Something went wrong while saving. Nothing was changed.", "bad");
     console.error("Router login error:", err);
   } finally {
-    if (saveBtn) { saveBtn.disabled = false; saveBtn.innerText = "💾 Save & Test"; }
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.innerText = "Save & test"; }
   }
 };
 
@@ -1756,15 +1904,19 @@ window.handleClearRouterLogin = async function() {
   }
 };
 
-// Reflects the real state on the header button so it is never misleading.
+// The top-bar pill says "Router linked" only when a router login is saved.
 function updateRouterLoginButton(configured) {
-  const btn = document.getElementById("btn-router-login");
-  if (!btn) return;
-  btn.classList.toggle("linked", !!configured);
-  btn.innerText = configured ? "🔑 Router Linked" : "🔑 Router Login";
-  btn.title = configured
-    ? "Signed in to your router. Click to change the password."
-    : "Sign in to your router so phone names and Block buttons actually work";
+  const pill = document.getElementById("badge-router-status");
+  const text = document.getElementById("router-pill-text");
+  const dot = document.getElementById("router-pill-dot");
+  if (pill) {
+    pill.classList.toggle("linked", !!configured);
+    pill.title = configured
+      ? "Signed in to your router. Click to open your router's page."
+      : "Click to sign in to your router so device names and Block work";
+  }
+  if (text) text.innerText = configured ? "Router linked" : "Link your router";
+  if (dot) dot.className = configured ? "dot dot-green" : "dot dot-amber";
 }
 
 async function refreshRouterLoginButtonState() {

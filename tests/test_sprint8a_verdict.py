@@ -174,6 +174,44 @@ t(usable_ceiling_mbps({"rx_mbps": 100}) == 50.0, "falls back to half the PHY rat
 t(usable_ceiling_mbps({}) is None, "no data -> None, not zero")
 t(usable_ceiling_mbps({"rx_mbps": 0}) is None, "zero rate is treated as unknown")
 
+print("\n=== UNITS: telemetry bytes/s are shown as megabits/s ===\n")
+v = build_verdict(stages(4, 48), {"download_bps": 1.25e6, "upload_bps": 0}, WIFI)
+pc_now = [e["value"] for e in v["evidence"] if e["label"] == "This PC now"][0]
+t(pc_now == "↓ 10.0 Mbps", "1.25 MB/s is 10 Mbps, not 1.25", pc_now)
+
+print("\n=== BLAME + 3-BOX STRIP (Phase 2) ===\n")
+weak = dict(WIFI, signal_percent=32)
+cases = [
+    ("healthy",         build_verdict(stages(4, 48), IDLE, WIFI),            "none"),
+    ("isp peering lag", build_verdict(stages(4, 48, h3=243), IDLE, WIFI),    "isp"),
+    ("isp line slow",   build_verdict(stages(4, 200), IDLE, WIFI),           "isp"),
+    ("internet down",   build_verdict(stages(4, None), IDLE, WIFI),          "isp"),
+    ("weak signal",     build_verdict(stages(90, 40), IDLE, weak),           "wifi"),
+    ("busy air",        build_verdict(stages(90, 40), IDLE, WIFI),           "wifi"),
+    ("this PC busy",    build_verdict(stages(90, 40), BUSY, WIFI),           "pc"),
+    ("offline",         build_verdict(stages(None, None), IDLE, WIFI),       "unknown"),
+]
+for name, v, want in cases:
+    t(v.get("blame") == want, f"{name}: blame is {want}", v.get("blame"))
+    t(set(v.get("nodes", {})) == {"pc", "wifi", "isp"}, f"{name}: has all three boxes")
+    t(set(v["nodes"].values()) <= {"ok", "slow", "unknown"}, f"{name}: box states are valid")
+
+v = build_verdict(stages(4, 48), IDLE, WIFI)
+t(v["nodes"] == {"pc": "ok", "wifi": "ok", "isp": "ok"}, "healthy: all three boxes ok")
+v = build_verdict(stages(4, 200), IDLE, WIFI)
+t(v["nodes"] == {"pc": "ok", "wifi": "ok", "isp": "slow"}, "ISP fault: only the ISP box is slow", v["nodes"])
+v = build_verdict(stages(90, 40), BUSY, WIFI)
+t(v["nodes"]["pc"] == "slow" and v["nodes"]["isp"] == "ok", "PC busy: PC box slow, ISP box ok", v["nodes"])
+v = build_verdict(stages(None, None), IDLE, WIFI)
+t(set(v["nodes"].values()) == {"unknown"}, "offline: nothing is claimed ok", v["nodes"])
+v = build_verdict({}, {}, {})
+t(v["blame"] == "unknown" and set(v["nodes"].values()) == {"unknown"},
+  "no data at all: blame unknown and every box unknown", v.get("blame"))
+v = build_verdict(stages(90, 40), BUSY, WIFI)
+t(v["blame"] == "pc" and v["remedy"]["kind"] == "apps", "blame pc <-> apps remedy")
+v = build_verdict(stages(4, 48), IDLE, WIFI)
+t(v["blame"] == "none" and v["remedy"] is None, "healthy -> no button")
+
 # =====================================================================
 print("\n=== ZERO DEPENDENCIES ===\n")
 import ast

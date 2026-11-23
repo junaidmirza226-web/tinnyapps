@@ -20,12 +20,13 @@ function t(cond, msg, extra = "") {
 function grab(name) {
   const start = js.indexOf(`function ${name}(`);
   if (start < 0) throw new Error(`function ${name} not found in netguardian.js`);
+  const from = js.slice(start - 6, start) === "async " ? start - 6 : start;
   let depth = 0, end = -1;
   for (let j = js.indexOf("{", start); j < js.length; j++) {
     if (js[j] === "{") depth++;
     else if (js[j] === "}") { depth--; if (depth === 0) { end = j + 1; break; } }
   }
-  return js.slice(start, end);
+  return js.slice(from, end);
 }
 
 // A deliberately small DOM stub. `innerHTML` accumulates appended rows so the
@@ -131,7 +132,7 @@ renderOvernightCheck({ samples: 480, outages: 5, avg_ping: 88,
 const e3 = elements["overnight-check"].innerText;
 t(e3.includes("5 connection drop"), "5 drops reported as serious", e3);
 t(elements["overnight-check"].className.includes("bad"), "5 drops is red");
-t(e3.includes("ISP Report"), "points the user at the ISP report button");
+t(e3.includes("Create ISP report"), "points the user at the ISP report button");
 
 // ===================================================================
 console.log("\n=== DEVICE BADGES (Sprint 6) ===\n");
@@ -277,9 +278,12 @@ t(!js.includes("passEl.value = cap.password"), "password is never pre-filled fro
 console.log("\n=== VERDICT RENDERING ===\n");
 
 eval([
-  "const VERDICT_ICONS = { good: '\u{1F7E2}', warn: '\u{1F7E1}', bad: '\u{1F534}', neutral: '\u26AA' };",
+  'const PILL_TEXT = { good: "All good", warn: "Slowdown found", bad: "Problem found", neutral: "Checking\u2026" };',
   "let lastEvidenceSignature = '';",
   grab("legacyStagesToText"),
+  grab("busiestPausableApp"),
+  grab("renderBlameStrip"),
+  grab("remedyPresentation"),
   grab("renderVerdict"),
   grab("renderVerdictEvidence"),
 ].join("\n"));
@@ -298,8 +302,8 @@ t(elements["verdict-confidence"].innerText === "Likely",
   "medium confidence labelled 'Likely', not overstated",
   elements["verdict-confidence"].innerText);
 t(elements["verdict-confidence"].className.includes("medium"), "medium confidence styled");
-t(elements["btn-verdict-remedy"].innerText.includes("What to do"),
-  "remedy button shows the action label");
+t(elements["btn-verdict-remedy"].innerText.includes("Wi-Fi fixes"),
+  "Wi-Fi verdict -> the one primary button opens the Wi-Fi fixes");
 t(elements["btn-verdict-remedy"]._classes.has("hidden") === false,
   "remedy button visible when a remedy exists");
 
@@ -338,7 +342,7 @@ t(items[1].innerHTML.includes("ev-value unknown"), "unknown value is styled dist
 // The remedy dispatcher must map to real handlers
 t(js.includes('kind === "isp_report"'), "isp_report remedy routes to the ISP report");
 t(js.includes('kind === "wifi_tips"'), "wifi_tips remedy routes to real guidance");
-t(js.includes('kind === "apps"'), "apps remedy scrolls to the busy-apps card");
+t(js.includes('kind === "apps"'), "apps remedy pauses the busiest app (or scrolls to the apps card)");
 t(js.includes("toggleVerdictEvidence"), "'Why?' evidence toggle exists");
 
 
@@ -396,5 +400,119 @@ const html2 = fs.readFileSync(path.join(ROOT, "ui", "netguardian.html"), "utf8")
 t(html2.includes('id="speed-check-status"'),
   "the banner has a real DOM id (no orphan reference)");
 
-console.log("\n" + (ok ? "ALL UI CHECKS PASSED" : "SOME CHECKS FAILED"));
-process.exit(ok ? 0 : 1);
+// ===================================================================
+// Phase 2: blame strip + ONE primary button, all from real verdict data
+// ===================================================================
+console.log("\n=== BLAME STRIP + PRIMARY BUTTON (Phase 2) ===\n");
+
+const box = (k) => elements["blame-" + k].dataset.state;
+const label = (k) => elements["blame-" + k + "-status"].innerText;
+
+window.__ngLastApps = [
+  { name: "Steam", download_bps: 900000, upload_bps: 1000, is_paused: false, can_stop: true },
+  { name: "Chrome", download_bps: 100000, upload_bps: 1000, is_paused: false, can_stop: true },
+];
+renderVerdict({ headline: "This PC is using the Wi-Fi heavily.", detail: "x", tone: "warn",
+                confidence: "high", blame: "pc", nodes: { pc: "slow", wifi: "ok", isp: "ok" },
+                evidence: [], remedy: { kind: "apps", label: "x" } });
+t(box("pc") === "slow" && box("wifi") === "ok" && box("isp") === "ok",
+  "the box at fault is highlighted, the others are not");
+t(label("pc") === "Busy now", "busy PC wording", label("pc"));
+t(elements["btn-verdict-remedy"].innerText === "Pause Steam",
+  "this PC busy -> the primary button pauses the BUSIEST app", elements["btn-verdict-remedy"].innerText);
+t(elements["btn-verdict-remedy"].dataset.app === "Steam", "the button remembers which app to pause");
+t(elements["verdict"].className.includes("state-warn"), "card colour follows the verdict tone");
+
+// the busiest app is protected -> the next pausable one, never a protected one
+window.__ngLastApps = [
+  { name: "System", download_bps: 900000, upload_bps: 0, is_paused: false, can_stop: false },
+  { name: "Chrome", download_bps: 100000, upload_bps: 0, is_paused: false, can_stop: true },
+];
+renderVerdict({ headline: "h", detail: "d", tone: "warn", confidence: "high", blame: "pc",
+                nodes: { pc: "slow", wifi: "ok", isp: "ok" }, evidence: [], remedy: { kind: "apps" } });
+t(elements["btn-verdict-remedy"].innerText === "Pause Chrome", "protected apps are never offered for pausing");
+
+// no pausable app known -> an honest pointer, not a made-up app name
+window.__ngLastApps = [];
+renderVerdict({ headline: "h", detail: "d", tone: "warn", confidence: "high", blame: "pc",
+                nodes: { pc: "slow", wifi: "ok", isp: "ok" }, evidence: [], remedy: { kind: "apps" } });
+t(elements["btn-verdict-remedy"].innerText === "See which apps are busy" &&
+  elements["btn-verdict-remedy"].dataset.app === "",
+  "no app data -> 'See which apps are busy', no invented app");
+
+renderVerdict({ headline: "h", detail: "d", tone: "warn", confidence: "medium", blame: "wifi",
+                nodes: { pc: "ok", wifi: "slow", isp: "ok" }, evidence: [],
+                remedy: { kind: "wifi_tips", label: "x" } });
+t(box("wifi") === "slow" && label("wifi") === "Slow now", "Wi-Fi at fault is highlighted");
+t(elements["btn-verdict-remedy"].dataset.kind === "wifi_tips", "Wi-Fi -> Wi-Fi tips button");
+
+renderVerdict({ headline: "h", detail: "d", tone: "bad", confidence: "high", blame: "isp",
+                nodes: { pc: "ok", wifi: "ok", isp: "slow" }, evidence: [],
+                remedy: { kind: "isp_report", label: "x" } });
+t(box("isp") === "slow", "internet company at fault is highlighted");
+t(label("isp") === "Problem", "a serious ISP problem says 'Problem'", label("isp"));
+t(elements["btn-verdict-remedy"].dataset.kind === "isp_report" &&
+  elements["btn-verdict-remedy"].innerText.includes("internet company"),
+  "internet company -> ISP report button");
+t(elements["verdict"].className.includes("state-bad"), "bad verdict is styled as a problem");
+
+renderVerdict({ headline: "Everything looks healthy.", detail: "d", tone: "good", confidence: "high",
+                blame: "none", nodes: { pc: "ok", wifi: "ok", isp: "ok" }, evidence: [], remedy: null });
+t(elements["btn-verdict-remedy"]._classes.has("hidden"), "healthy -> no button at all");
+t(box("pc") === "ok" && box("wifi") === "ok" && box("isp") === "ok" && label("wifi") === "Fine",
+  "healthy -> all three boxes ok");
+
+// unknown stays unknown: never painted "Fine" without a measurement
+renderVerdict({ headline: "h", detail: "d", tone: "neutral", confidence: "low", blame: "unknown",
+                nodes: { pc: "unknown", wifi: "unknown", isp: "unknown" }, evidence: [], remedy: null });
+t(box("wifi") === "unknown" && label("wifi") === "Not sure yet", "unknown box says 'Not sure yet'");
+renderVerdict({ headline: "h", detail: "d", tone: "good", confidence: "high", blame: "none",
+                evidence: [], remedy: null });
+t(box("pc") === "unknown" && box("isp") === "unknown",
+  "a verdict without per-box data never marks a box as fine");
+renderVerdict(null, { hop1: { ms: 4 }, hop4: { ms: 48 } });
+t(box("wifi") === "unknown" && label("wifi") === "Checking…", "no verdict yet -> boxes say 'Checking…'");
+
+// ===================================================================
+console.log("\n=== DEVICES: Block only when the router can really block ===\n");
+eval([grab("loadInitialDevices"), grab("renderLiveRate"), grab("renderRatePending"),
+      grab("renderDeviceLink"), grab("handleDevicesClick")].join("\n"));
+const devs = [
+  { name: "This PC", ip: "192.168.1.5", mac: "AA", is_self: true, is_online: true },
+  { name: "Router", ip: "192.168.1.1", mac: "BB", is_gateway: true, is_online: true },
+  { name: "Ali's Phone", ip: "192.168.1.9", mac: "CC:CC", is_online: true, is_tagged: true },
+  { name: "Old TV", ip: "192.168.1.7", mac: "DD:DD", is_online: true, is_blocked: true },
+];
+async function renderDevicesWith(canBlock) {
+  window.pywebview = { api: {
+    get_router_capabilities: async () => ({ can_block: canBlock }),
+    scan_devices: async () => devs,
+  } };
+  const c = document.getElementById("devices-container");
+  c.innerHTML = "";
+  await loadInitialDevices(false);
+  return c.innerHTML;
+}
+(async () => {
+  let h = await renderDevicesWith(false);
+  t(!h.includes('data-act="block"'), "router cannot block -> no Block button is shown");
+  t((h.match(/data-act="router-block"/g) || []).length === 1,
+    "router cannot block -> an honest 'Block on router page' link instead (phone only)");
+  t(!h.includes('data-act="router-block" data-ip="192.168.1.5"') &&
+    !h.includes('data-act="router-block" data-ip="192.168.1.1"'),
+    "this PC and the router never get a block control");
+  t(h.includes('data-act="unblock"'), "a blocked device can always be allowed back");
+  t(h.includes("Ali&#039;s Phone"), "names with apostrophes are escaped safely");
+  t(elements["devices-count-badge"].innerText === "4 online", "online count is real",
+    elements["devices-count-badge"].innerText);
+  h = await renderDevicesWith(true);
+  t((h.match(/data-act="block"/g) || []).length === 1, "router can block -> exactly one real Block button (the phone)");
+  t(!h.includes('data-act="router-block"'), "router can block -> no fallback link");
+  delete window.pywebview;
+  finish();
+})();
+
+function finish() {
+  console.log("\n" + (ok ? "ALL UI CHECKS PASSED" : "SOME CHECKS FAILED"));
+  process.exit(ok ? 0 : 1);
+}
