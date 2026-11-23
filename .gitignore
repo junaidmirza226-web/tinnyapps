@@ -25,3 +25,12 @@ $RECYCLE.BIN/
 netguardian_history.db
 netguardian_history.db-wal
 netguardian_history.db-shm
+
+# Built executables live in GitHub Releases (Phase 4), never in the repo
+dist/
+*.exe
+
+# Hand-made backups (originals are kept in git history)
+*.bak
+*.bak.*
+backups/

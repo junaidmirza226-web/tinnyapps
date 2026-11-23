@@ -4,6 +4,9 @@ Runs a 4-tier validation battery across syntax, interface contracts, DOM binding
 """
 
 import sys
+if hasattr(sys.stdout, "reconfigure"):  # emoji output must not crash a cp1252 console
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 import os
 import re
 import time

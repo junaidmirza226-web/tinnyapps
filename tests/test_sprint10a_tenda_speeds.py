@@ -21,6 +21,9 @@ What these tests protect, in order of importance:
 
 import os
 import sys
+if hasattr(sys.stdout, "reconfigure"):  # emoji output must not crash a cp1252 console
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

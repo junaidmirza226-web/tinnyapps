@@ -10,6 +10,9 @@ The parsers are exercised on payloads shaped exactly like the live firmware:
 No network access is used: a mock client overrides _request.
 """
 import sys, os, base64, urllib.parse, re
+if hasattr(sys.stdout, "reconfigure"):  # emoji output must not crash a cp1252 console
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

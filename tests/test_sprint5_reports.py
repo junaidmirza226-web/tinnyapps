@@ -2,6 +2,9 @@
 24-hour sparkline data and the ISP proof report.
 """
 import sys, os, time, tempfile
+if hasattr(sys.stdout, "reconfigure"):  # emoji output must not crash a cp1252 console
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 ok = True

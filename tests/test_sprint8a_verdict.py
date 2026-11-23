@@ -5,6 +5,9 @@ the verdict is backed by a measurement, that missing data produces vaguer
 wording rather than a confident guess, and that no number is invented.
 """
 import sys, os, re
+if hasattr(sys.stdout, "reconfigure"):  # emoji output must not crash a cp1252 console
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

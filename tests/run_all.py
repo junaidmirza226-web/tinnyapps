@@ -17,6 +17,9 @@ verify_all.py and are skipped automatically off-Windows.
 import os
 import subprocess
 import sys
+if hasattr(sys.stdout, "reconfigure"):  # emoji output must not crash a cp1252 console
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -51,7 +54,8 @@ def main() -> int:
     for name, cmd in suites:
         try:
             res = subprocess.run(cmd, cwd=ROOT, capture_output=True,
-                                 text=True, timeout=300)
+                                 text=True, encoding="utf-8", errors="replace",
+                                 env=dict(os.environ, PYTHONUTF8="1"), timeout=300)
             passed = res.returncode == 0
         except FileNotFoundError as exc:
             print(f"  ⏭️  {name:<34} SKIPPED ({exc.filename} not installed)")
