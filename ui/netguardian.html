@@ -32,7 +32,7 @@
         </button>
         <button class="btn-ghost" id="btn-check-update" onclick="handleCheckUpdates(true)" title="Check for in-app updates" style="font-size: 11px; padding: 4px 8px; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; color: #94a3b8; display: flex; align-items: center; gap: 4px; cursor: pointer;">
           <span id="update-indicator-dot" class="dot dot-green" style="display:inline-block;"></span>
-          <span id="update-status-text">v2.0.0</span>
+          <span id="update-status-text">v2.6.0</span>
         </button>
         <button class="btn-adv-toggle" id="btn-toggle-advanced" onclick="toggleAdvancedMode()" title="Toggle technical diagnostics for engineers">
           ⚙️ Advanced: OFF
@@ -99,6 +99,17 @@
           </div>
         </div>
       </div>
+      <!-- Live Speed Readout side-by-side with Health Verdict -->
+      <div class="hero-speed-box" id="hero-speed-box">
+        <div class="hero-speed-item">
+          <span class="hero-speed-label">LIVE DOWNLOAD</span>
+          <strong class="hero-speed-val text-green" id="hero-live-dl">—</strong>
+        </div>
+        <div class="hero-speed-item">
+          <span class="hero-speed-label">LIVE UPLOAD</span>
+          <strong class="hero-speed-val text-cyan" id="hero-live-ul">—</strong>
+        </div>
+      </div>
       <div class="hero-plan-box">
         <div class="plan-bar-header">
           <span>💡 Plan vs. Reality:</span>
@@ -117,92 +128,8 @@
       <div class="verdict-evidence-grid" id="verdict-evidence-grid"></div>
     </section>
 
-    <!-- Sprint 5: 24-hour sparkline + overnight health check -->
-    <section class="card sparkline-card" id="sparkline-card">
-      <div class="sparkline-head">
-        <div>
-          <span class="sparkline-title">Last 24 Hours</span>
-          <span class="sparkline-sub" id="sparkline-sub">Building history…</span>
-        </div>
-        <button class="btn-mini" id="btn-isp-report" title="Create an ISP support report you can attach to a ticket">
-          📄 ISP Report
-        </button>
-      </div>
-      <svg id="sparkline-svg" class="sparkline-svg" viewBox="0 0 600 60"
-           preserveAspectRatio="none" role="img"
-           aria-label="Latency over the last 24 hours"></svg>
-      <div class="sparkline-legend">
-        <span class="legend-dot legend-ping"></span> Ping (ms)
-        <span class="sparkline-hint" id="sparkline-hint"></span>
-      </div>
-      <div class="overnight-check" id="overnight-check">Checking overnight stability…</div>
-    </section>
-
     <!-- Main Grid -->
     <main class="dashboard-grid">
-      <!-- TIER 2: Live Relay Stages (Route Health) -->
-      <section class="card relay-card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Live Relay Stages (Route Health)</h2>
-            <p class="card-subtitle">Identifies instantly whether lag is in your room, your house, or your ISP</p>
-          </div>
-          <span id="overall-relay-badge" class="badge badge-green">Measuring...</span>
-        </div>
-
-        <div class="relay-nodes-grid">
-          <!-- Hop 1 -->
-          <div class="hop-box" id="hop1-box">
-            <span class="hop-label">Hop 1: Your Room</span>
-            <strong class="hop-name" id="hop1-title">Laptop ➔ Router</strong>
-            <div class="hop-metric">
-              <span class="dot dot-green" id="hop1-dot"></span>
-              <span class="hop-ms text-green" id="hop1-ms">-- ms</span>
-            </div>
-            <span class="hop-sub" id="hop1-target">Default Gateway</span>
-          </div>
-
-          <!-- Hop 2 -->
-          <div class="hop-box" id="hop2-box">
-            <span class="hop-label">Hop 2: Your House</span>
-            <strong class="hop-name">Router ➔ Bridge</strong>
-            <div class="hop-metric">
-              <span class="dot dot-green" id="hop2-dot"></span>
-              <span class="hop-ms text-green" id="hop2-ms">-- ms</span>
-            </div>
-            <span class="hop-sub" id="hop2-target">LAN Direct</span>
-          </div>
-
-          <!-- Hop 3 -->
-          <div class="hop-box" id="hop3-box">
-            <span class="hop-label">Hop 3: Your Street</span>
-            <strong class="hop-name">ONT ➔ ISP Node</strong>
-            <div class="hop-metric">
-              <span class="dot dot-green" id="hop3-dot"></span>
-              <span class="hop-ms text-green" id="hop3-ms">-- ms</span>
-            </div>
-            <span class="hop-sub" id="hop3-target">ISP Regional Peering</span>
-          </div>
-
-          <!-- Hop 4 -->
-          <div class="hop-box" id="hop4-box">
-            <span class="hop-label">Hop 4: The World</span>
-            <strong class="hop-name">ISP ➔ Internet</strong>
-            <div class="hop-metric">
-              <span class="dot dot-green" id="hop4-dot"></span>
-              <span class="hop-ms text-green" id="hop4-ms">-- ms</span>
-            </div>
-            <span class="hop-sub">Global DNS</span>
-          </div>
-        </div>
-
-        <!-- Live Diagnosis Bar -->
-        <div id="diagnosis-box" class="diagnosis-bar diagnosis-green">
-          <span id="diagnosis-icon">🟢</span>
-          <span id="diagnosis-text">All stages healthy. Full bandwidth available.</span>
-        </div>
-      </section>
-
       <!-- TIER 2: Top PC Bandwidth Hogs (Live Speed per App) -->
       <section class="card hogs-card">
         <div class="card-header">
@@ -246,6 +173,89 @@
 
       <!-- TIER 3: Advanced Mode Section (Collapsible for Power Users) -->
       <div id="advanced-tech-section" class="hidden advanced-stack">
+        <!-- Live Relay Stages (Route Health) -->
+        <section class="card relay-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Live Relay Stages (Route Health)</h2>
+              <p class="card-subtitle">Identifies instantly whether lag is in your room, your house, or your ISP</p>
+            </div>
+            <span id="overall-relay-badge" class="badge badge-green">Measuring...</span>
+          </div>
+
+          <div class="relay-nodes-grid">
+            <!-- Hop 1 -->
+            <div class="hop-box" id="hop1-box">
+              <span class="hop-label">Hop 1: Your Room</span>
+              <strong class="hop-name" id="hop1-title">Laptop ➔ Router</strong>
+              <div class="hop-metric">
+                <span class="dot dot-green" id="hop1-dot"></span>
+                <span class="hop-ms text-green" id="hop1-ms">-- ms</span>
+              </div>
+              <span class="hop-sub" id="hop1-target">Default Gateway</span>
+            </div>
+
+            <!-- Hop 2 -->
+            <div class="hop-box" id="hop2-box">
+              <span class="hop-label">Hop 2: Your House</span>
+              <strong class="hop-name">Router ➔ Bridge</strong>
+              <div class="hop-metric">
+                <span class="dot dot-green" id="hop2-dot"></span>
+                <span class="hop-ms text-green" id="hop2-ms">-- ms</span>
+              </div>
+              <span class="hop-sub" id="hop2-target">LAN Direct</span>
+            </div>
+
+            <!-- Hop 3 -->
+            <div class="hop-box" id="hop3-box">
+              <span class="hop-label">Hop 3: Your Street</span>
+              <strong class="hop-name">ONT ➔ ISP Node</strong>
+              <div class="hop-metric">
+                <span class="dot dot-green" id="hop3-dot"></span>
+                <span class="hop-ms text-green" id="hop3-ms">-- ms</span>
+              </div>
+              <span class="hop-sub" id="hop3-target">ISP Regional Peering</span>
+            </div>
+
+            <!-- Hop 4 -->
+            <div class="hop-box" id="hop4-box">
+              <span class="hop-label">Hop 4: The World</span>
+              <strong class="hop-name">ISP ➔ Internet</strong>
+              <div class="hop-metric">
+                <span class="dot dot-green" id="hop4-dot"></span>
+                <span class="hop-ms text-green" id="hop4-ms">-- ms</span>
+              </div>
+              <span class="hop-sub">Global DNS</span>
+            </div>
+          </div>
+
+          <!-- Live Diagnosis Bar -->
+          <div id="diagnosis-box" class="diagnosis-bar diagnosis-green">
+            <span id="diagnosis-icon">🟢</span>
+            <span id="diagnosis-text">All stages healthy. Full bandwidth available.</span>
+          </div>
+        </section>
+
+        <!-- 24-hour sparkline + overnight health check -->
+        <section class="card sparkline-card" id="sparkline-card">
+          <div class="sparkline-head">
+            <div>
+              <span class="sparkline-title">Last 24 Hours</span>
+              <span class="sparkline-sub" id="sparkline-sub">Building history…</span>
+            </div>
+            <button class="btn-mini" id="btn-isp-report" title="Create an ISP support report you can attach to a ticket">
+              📄 ISP Report
+            </button>
+          </div>
+          <svg id="sparkline-svg" class="sparkline-svg" viewBox="0 0 600 60"
+               preserveAspectRatio="none" role="img"
+               aria-label="Latency over the last 24 hours"></svg>
+          <div class="sparkline-legend">
+            <span class="legend-dot legend-ping"></span> Ping (ms)
+            <span class="sparkline-hint" id="sparkline-hint"></span>
+          </div>
+          <div class="overnight-check" id="overnight-check">Checking overnight stability…</div>
+        </section>
         <!-- Wi-Fi Radar & Speed Ceiling -->
         <section class="card wifi-card">
           <div class="card-header">

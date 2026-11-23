@@ -598,7 +598,15 @@ class NetGuardianBridge:
             return {"ok": False, "error": "no_credentials",
                     "message": "No router credentials saved yet."}
         if client.vendor == "huawei":
-            return client.login_huawei()
+            res = client.login_huawei()
+            if res.get("ok"):
+                # Fresh login: force the device-name cache to refetch now instead
+                # of waiting out its TTL. Go through the module, because the
+                # background worker replaces the _DHCP_CACHE dict object.
+                from core import router_client as rc
+                with rc._CACHE_LOCK:
+                    rc._DHCP_CACHE["fetched_at"] = 0.0
+            return res
         return {"ok": False, "error": "unsupported_vendor",
                 "message": f"Login test is not implemented for '{client.vendor}'."}
 

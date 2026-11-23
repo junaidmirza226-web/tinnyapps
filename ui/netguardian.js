@@ -298,8 +298,16 @@ async function updatePlanDiagnosticUI() {
 function updateBandwidthUI(bw) {
   if (!bw) return;
   // Sprint 8a: "—" when the counter has not reported, never a fake 0.0 KB/s.
-  document.getElementById("live-dl-text").innerText = bw.download_formatted || "—";
-  document.getElementById("live-ul-text").innerText = bw.upload_formatted || "—";
+  const dl = bw.download_formatted || "—";
+  const ul = bw.upload_formatted || "—";
+  const dlEl = document.getElementById("live-dl-text");
+  const ulEl = document.getElementById("live-ul-text");
+  if (dlEl) dlEl.innerText = dl;
+  if (ulEl) ulEl.innerText = ul;
+  const heroDl = document.getElementById("hero-live-dl");
+  const heroUl = document.getElementById("hero-live-ul");
+  if (heroDl) heroDl.innerText = dl;
+  if (heroUl) heroUl.innerText = ul;
 }
 
 function updateRelayStagesUI(stages) {
