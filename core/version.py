@@ -1,3 +1,3 @@
 """Single source of truth for the NetGuardian version shown in the app."""
 
-CURRENT_VERSION = "2.6.0"
+CURRENT_VERSION = "2.6.1"
