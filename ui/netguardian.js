@@ -550,7 +550,9 @@ function updateTopHogsUI(apps) {
     const name = escapeHtml(app.name || "App");
 
     let statusPill = "";
-    if (app.download_bps > 20480 || app.upload_bps > 20480) {
+    if (app.is_paused) {
+      statusPill = `<span class="device-tag tag-unknown" style="font-size: 10px;">⏸️ Internet paused</span>`;
+    } else if (app.download_bps > 20480 || app.upload_bps > 20480) {
       statusPill = `<span class="device-tag tag-blocked" style="font-size: 10px;">🔥 Active Bandwidth</span>`;
     } else {
       statusPill = `<span class="device-status-badge status-online" style="font-size: 10px;">🟢 Normal</span>`;
@@ -566,7 +568,11 @@ function updateTopHogsUI(apps) {
       </div>
       <div class="hog-actions">
         ${statusPill}
-        ${app.can_stop === false ? "" :
+        ${app.is_paused
+          ? `<button class="btn-resume-app" onclick="resumeApp('${name}')" title="Turn ${name}'s internet back on">▶️ Resume</button>`
+          : (app.can_stop === false ? "" :
+             `<button class="btn-pause-app" onclick="pauseApp('${name}')" title="Switch off ${name}'s internet. The app stays open.">⏸️ Pause</button>`)}
+        ${app.can_stop === false || app.is_paused ? "" :
           `<button class="btn-stop-app" onclick="stopApp('${pid}', '${name}')" title="Close ${name} completely">🛑 Stop App</button>`}
       </div>
     `;
@@ -1008,6 +1014,31 @@ window.executeRouterHardwareBlock = async function() {
   showFeedback(`📋 Copied MAC (${mac})! Opening Router MAC Filter page...`);
   if (window.pywebview?.api) {
     await window.pywebview.api.open_router_mac_filter(mac);
+  }
+};
+
+// Pause = switch off one app's internet (Windows Firewall). The app stays open.
+window.pauseApp = async function(name) {
+  if (!window.pywebview?.api) return;
+  showFeedback(`Pausing ${name}'s internet...`);
+  try {
+    const res = await window.pywebview.api.pause_network_app(name);
+    showFeedback(res.message);
+    window.__ngAppsDrawnAt = 0;   // show the new state on the next poll
+  } catch (err) {
+    console.error("Pause error:", err);
+  }
+};
+
+window.resumeApp = async function(name) {
+  if (!window.pywebview?.api) return;
+  showFeedback(`Turning ${name}'s internet back on...`);
+  try {
+    const res = await window.pywebview.api.resume_network_app(name);
+    showFeedback(res.message);
+    window.__ngAppsDrawnAt = 0;
+  } catch (err) {
+    console.error("Resume error:", err);
   }
 };
 

@@ -118,9 +118,18 @@ print("\n=== REMOVED FEATURES STAY REMOVED ===\n")
 tree = ast.parse(open(os.path.join(ROOT, "app.py"), encoding="utf-8").read())
 cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "NetGuardianBridge")
 methods = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
-for gone in ("pause_network_app", "resume_network_app", "execute_speed_boost",
-             "block_device", "check_for_updates", "apply_update"):
+for gone in ("execute_speed_boost", "block_device", "check_for_updates", "apply_update"):
     t(gone not in methods, f"bridge no longer offers {gone}")
+t({"pause_network_app", "resume_network_app"} <= methods, "Pause/Resume are offered")
+t("New-NetFirewallRule" in open(os.path.join(ROOT, "core", "process_monitor.py"),
+                               encoding="utf-8").read(),
+  "Pause switches off the app's internet with a firewall rule")
+shutdown_src = ast.get_source_segment(open(os.path.join(ROOT, "app.py"), encoding="utf-8").read(),
+                                      next(n for n in cls.body if isinstance(n, ast.FunctionDef)
+                                           and n.name == "shutdown"))
+t("clear_all_pauses" in shutdown_src, "closing NetGuardian turns every paused app back on")
+r = ProcessMonitor.pause_app("svchost.exe")
+t(r["success"] is False, "Windows processes can never be paused", r)
 t(not os.path.exists(os.path.join(ROOT, "core", "updater.py")),
   "dev-folder updater file is gone")
 pm = open(os.path.join(ROOT, "core", "process_monitor.py"), encoding="utf-8").read()

@@ -72,6 +72,8 @@ class NetGuardianBridge:
         # Real per-app network use (needs admin; reports 'needs_admin' otherwise)
         self.app_traffic = get_app_traffic_meter()
         self.app_traffic.start()
+        # Remove pause rules a crashed earlier run may have left behind
+        threading.Thread(target=ProcessMonitor.clear_all_pauses, daemon=True).start()
         self._pill_process: Optional[subprocess.Popen] = None
         self._window = None
         self._router_window = None
@@ -109,6 +111,14 @@ class NetGuardianBridge:
     def get_top_network_apps(self) -> List[Dict[str, Any]]:
         """Returns the top bandwidth-consuming PC apps in real time."""
         return ProcessMonitor.get_top_bandwidth_apps(limit=5)
+
+    def pause_network_app(self, app_name: str) -> Dict[str, Any]:
+        """Switches off one app's internet (firewall rule). The app stays open."""
+        return ProcessMonitor.pause_app(app_name)
+
+    def resume_network_app(self, app_name: str) -> Dict[str, Any]:
+        """Turns a paused app's internet back on."""
+        return ProcessMonitor.resume_app(app_name)
 
     def scan_devices(self, sweep_now: bool = False) -> List[Dict[str, Any]]:
         """Scans the local subnet using Windows kernel ARP table and active SendARP sweep."""
@@ -830,6 +840,10 @@ class NetGuardianBridge:
         return CURRENT_VERSION
 
     def shutdown(self):
+        try:
+            ProcessMonitor.clear_all_pauses()   # never leave an app offline
+        except Exception:
+            pass
         try:
             self.app_traffic.stop()
         except Exception:

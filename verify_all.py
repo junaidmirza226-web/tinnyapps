@@ -228,7 +228,7 @@ def test_sprint7_simple_mode_and_login():
     assert [a["name"] for a in ranked] == ["Chrome", "Steam", "OneDrive"], ranked
     src = open(os.path.join(root, "core", "process_monitor.py"), encoding="utf-8").read()
     assert "NtSuspendProcess" not in src and "GetProcessIoCounters" not in src
-    print("  ✅ Busiest apps rank first; idle apps are not listed; no Pause, no disk-IO numbers")
+    print("  ✅ Busiest apps rank first; idle apps are not listed; no app freezing, no disk-IO numbers")
 
     # -- Simple Mode limit -------------------------------------------------
     js = open(os.path.join(root, "ui", "netguardian.js"), encoding="utf-8").read()

@@ -44,8 +44,8 @@ t("Idle.exe" not in [r["name"] for r in ranked], "an app moving 0 bytes is not l
 merged = rank({1: ("chrome.exe", 1000, 0), 2: ("chrome.exe", 3000, 0)})
 t(len(merged) == 1 and merged[0]["download_bps"] > 3000,
   "all processes of one program become one row", merged)
-t("is_paused" not in open(os.path.join(ROOT, "core", "process_monitor.py"),
-                          encoding="utf-8").read(), "no Pause state remains")
+t("NtSuspendProcess" not in open(os.path.join(ROOT, "core", "process_monitor.py"),
+                                 encoding="utf-8").read(), "Pause never freezes the app")
 
 # =====================================================================
 print("\n=== BRIDGE CONTRACT (router credentials) ===\n")

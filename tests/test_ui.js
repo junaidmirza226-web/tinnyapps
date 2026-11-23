@@ -239,8 +239,15 @@ updateTopHogsUI([]);
 t(document.getElementById("hogs-container").innerHTML.includes("click Yes when Windows asks"),
   "no admin -> explains how to allow it, shows no numbers");
 window.__ngAppsStatus = null;
-t(!js.includes("pause_network_app") && !js.includes("execute_speed_boost") &&
-  !js.includes("check_for_updates"), "Pause, Speed Boost and dev updater are gone");
+t(!js.includes("execute_speed_boost") && !js.includes("check_for_updates"),
+  "Speed Boost and dev updater are gone");
+isAdvancedMode = true;
+updateTopHogsUI([{ name: "game.exe", download_bps: 0, upload_bps: 0, download_formatted: "0 B/s",
+                   upload_formatted: "0 B/s", is_paused: true, can_stop: false }]);
+const pausedHtml = document.getElementById("hogs-container").innerHTML;
+t(pausedHtml.includes("Resume") && pausedHtml.includes("Internet paused"),
+  "a paused app shows 'Internet paused' and a Resume button");
+isAdvancedMode = false;
 
 // ===================================================================
 console.log("\n=== ROUTER LOGIN MODAL ===\n");
