@@ -38,6 +38,7 @@ a = Analysis(
         'core.speed_test',
         'core.router_ai',
         'core.version',
+        'core.auto_update',
         'core.app_traffic',
         'core.optimizer',
         'widget.floating_pill',

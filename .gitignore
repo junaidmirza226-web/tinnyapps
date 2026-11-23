@@ -34,3 +34,6 @@ dist/
 *.bak
 *.bak.*
 backups/
+
+# Release builds (published to GitHub Releases, never committed)
+dist_release/

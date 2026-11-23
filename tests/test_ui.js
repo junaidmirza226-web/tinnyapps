@@ -239,7 +239,7 @@ updateTopHogsUI([]);
 t(document.getElementById("hogs-container").innerHTML.includes("click Yes when Windows asks"),
   "no admin -> explains how to allow it, shows no numbers");
 window.__ngAppsStatus = null;
-t(!js.includes("execute_speed_boost") && !js.includes("check_for_updates"),
+t(!js.includes("execute_speed_boost") && !js.includes("updater.py"),
   "Speed Boost and dev updater are gone");
 isAdvancedMode = true;
 updateTopHogsUI([{ name: "game.exe", download_bps: 0, upload_bps: 0, download_formatted: "0 B/s",

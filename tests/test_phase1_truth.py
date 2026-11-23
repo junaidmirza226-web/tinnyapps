@@ -139,7 +139,7 @@ print("\n=== REMOVED FEATURES STAY REMOVED ===\n")
 tree = ast.parse(open(os.path.join(ROOT, "app.py"), encoding="utf-8").read())
 cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "NetGuardianBridge")
 methods = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
-for gone in ("execute_speed_boost", "block_device", "check_for_updates", "apply_update"):
+for gone in ("execute_speed_boost", "block_device"):
     t(gone not in methods, f"bridge no longer offers {gone}")
 t({"pause_network_app", "resume_network_app"} <= methods, "Pause/Resume are offered")
 t("New-NetFirewallRule" in open(os.path.join(ROOT, "core", "process_monitor.py"),
@@ -160,7 +160,17 @@ tel = open(os.path.join(ROOT, "core", "network_telemetry.py"), encoding="utf-8")
 t("autotuninglevel" not in tel, "placebo TCP 'speed boost' removed")
 html = open(os.path.join(ROOT, "ui", "netguardian.html"), encoding="utf-8").read()
 t("Speed Boost" not in html and "update-available-banner" not in html,
-  "no Speed Boost button and no update banner in the UI")
+  "no Speed Boost button and no dev-folder update banner in the UI")
+t({"check_for_updates", "apply_update"} <= methods,
+  "bridge offers the new GitHub updater (check_for_updates / apply_update)")
+au = open(os.path.join(ROOT, "core", "auto_update.py"), encoding="utf-8").read()
+t("netguardian-releases" in au and "ALLOWED_HOSTS" in au and "verify_file_hash" in au
+  and "sha256" in au.lower(),
+  "updater talks to GitHub releases only and verifies a sha256 fingerprint")
+t("shutil.copy" not in au and "os.listdir" not in au and "glob" not in au,
+  "updater never copies from a local dev folder")
+t('id="btn-update-now"' in html and "installUpdate()" in html,
+  "UI has the one-click update button (hidden until an update exists)")
 src = open(os.path.join(ROOT, "app.py"), encoding="utf-8").read()
 t("advfirewall firewall add rule" not in src, "app never creates PC-only firewall 'blocks'")
 t('"runas"' in src and "--elevated" in src, "app asks for admin once at launch")

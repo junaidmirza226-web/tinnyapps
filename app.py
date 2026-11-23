@@ -22,6 +22,7 @@ from core.process_monitor import ProcessMonitor
 from core.speed_test import SpeedTestEngine
 from core.router_ai import RouterAIEngine
 from core.version import CURRENT_VERSION
+from core import auto_update
 from core.app_traffic import get_meter as get_app_traffic_meter, is_admin
 
 MAIN_MUTEX_NAME = "Global\\NetGuardian_Main_App_Singleton_Mutex_v1"
@@ -41,6 +42,17 @@ def enforce_main_single_instance():
         if err == 5:  # ERROR_ACCESS_DENIED (e.g. non-admin)
             mutex = kernel32.CreateMutexW(None, True, "NetGuardian_Main_App_Singleton_Mutex_v1")
             err = kernel32.GetLastError()
+
+        if err == 183 and "--after-update" in sys.argv:
+            # We were just started by the updater; the old copy is still closing.
+            import time
+            for _ in range(40):
+                kernel32.CloseHandle(mutex)
+                time.sleep(0.5)
+                mutex = kernel32.CreateMutexW(None, True, MAIN_MUTEX_NAME)
+                err = kernel32.GetLastError()
+                if err != 183:
+                    break
 
         if err == 183:  # ERROR_ALREADY_EXISTS
             def _enum_cb(hwnd, lparam):
@@ -77,6 +89,7 @@ class NetGuardianBridge:
         self._pill_process: Optional[subprocess.Popen] = None
         self._window = None
         self._router_window = None
+        self._update_info: Dict[str, Any] = {}
 
     def set_window(self, window):
         self._window = window
@@ -852,6 +865,26 @@ class NetGuardianBridge:
     def get_version(self) -> str:
         return CURRENT_VERSION
 
+    # --- One-click updates (GitHub releases only, fingerprint-verified) ---
+    def check_for_updates(self) -> Dict[str, Any]:
+        """Quietly asks GitHub if a newer NetGuardian exists. Never installs anything."""
+        info = auto_update.check_for_update()
+        self._update_info = info if info.get("state") == "available" else {}
+        # download addresses stay in Python; the page only sees the plain result
+        return {k: v for k, v in info.items() if k not in ("exe_url", "hash_url")}
+
+    def apply_update(self) -> Dict[str, Any]:
+        """Runs only when the user clicks the update button."""
+        result = auto_update.apply_update(self._update_info)
+        if result.get("ok"):
+            def _quit():
+                try:
+                    self.shutdown()
+                finally:
+                    os._exit(0)
+            threading.Timer(1.5, _quit).start()
+        return result
+
     def shutdown(self):
         try:
             ProcessMonitor.clear_all_pauses()   # never leave an app offline
@@ -899,6 +932,16 @@ def main():
             return
 
     _main_mutex = enforce_main_single_instance()
+
+    # After a self-update the previous exe is renamed NetGuardian.old.exe; delete it.
+    if auto_update.is_frozen():
+        def _cleanup_old():
+            import time
+            for _ in range(20):
+                if auto_update.cleanup_old_exe():
+                    return
+                time.sleep(1)
+        threading.Thread(target=_cleanup_old, daemon=True).start()
 
     base_dir = get_base_dir()
     html_path = os.path.join(base_dir, "ui", "netguardian.html")

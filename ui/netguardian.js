@@ -65,10 +65,74 @@ function initNetGuardian() {
   refreshSpeedCheckStatus();
   setTimeout(() => refreshSpeedCheckStatus(), 8000);
 
+  // One-click updates: check at start and every 6 hours (quiet when offline)
+  loadVersionLabel();
+  setTimeout(() => checkForUpdates(), 3000);
+  setInterval(() => checkForUpdates(), 6 * 60 * 60 * 1000);
+
   // Sprint 5: 24h sparkline + overnight health check
   refreshSparkline();
   setTimeout(() => refreshSparkline(), 5000);   // catch the first recorded sample
   setInterval(() => refreshSparkline(), 60000);
+}
+
+// ---------------------------------------------------------------------------
+// One-click updates. Nothing installs until the user clicks the green button.
+// ---------------------------------------------------------------------------
+async function loadVersionLabel() {
+  try {
+    const v = await window.pywebview.api.get_version();
+    const el = document.getElementById("app-version-label");
+    if (el && v) el.textContent = "v" + v;
+  } catch (e) {}
+}
+
+function showUpdateState(r) {
+  const btn = document.getElementById("btn-update-now");
+  const txt = document.getElementById("update-status-text");
+  if (!btn || !txt) return;
+  btn.classList.add("hidden");
+  txt.classList.add("hidden");
+  if (!r || r.state !== "available") return;   // offline / no release / up to date: stay quiet
+  if (r.can_install) {
+    btn.textContent = "⬆ Update available (v" + r.latest + ") - click to install";
+    btn.disabled = false;
+    btn.classList.remove("hidden");
+  } else {
+    txt.textContent = "Update available (v" + r.latest + ") - install it from the app, not from source";
+    txt.classList.remove("hidden");
+  }
+}
+
+async function checkForUpdates() {
+  if (!window.pywebview?.api?.check_for_updates) return;
+  try {
+    showUpdateState(await window.pywebview.api.check_for_updates());
+  } catch (e) {}
+}
+
+async function installUpdate() {
+  const btn = document.getElementById("btn-update-now");
+  const txt = document.getElementById("update-status-text");
+  if (!btn || btn.disabled || !window.pywebview?.api?.apply_update) return;
+  btn.disabled = true;
+  btn.textContent = "Downloading and checking the update...";
+  try {
+    const r = await window.pywebview.api.apply_update();
+    if (r && r.ok) {
+      btn.textContent = "Restarting NetGuardian...";
+      return;
+    }
+    btn.classList.add("hidden");
+    if (txt) {
+      txt.textContent = (r && r.message) || "The update could not be installed. Nothing was changed.";
+      txt.classList.remove("hidden");
+    }
+    setTimeout(() => checkForUpdates(), 60000);
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = "Update failed - click to try again";
+  }
 }
 
 async function checkRouterStatus() {
