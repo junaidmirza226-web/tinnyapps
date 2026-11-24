@@ -619,6 +619,7 @@ button { font-family: inherit; }
 body.advanced-on .adv-only { display: inline-flex; }
 .device-rate, .device-link-block { display: inline-flex; gap: 8px; align-items: center; }
 .device-rate-pending { gap: 4px; }
+.device-rate-link { color: var(--green); font-weight: 600; font-size: 13px; }
 .rate-dl { color: var(--green); }
 .rate-ul { color: var(--blue-text); }
 .device-link-rate, .device-rssi { color: var(--text-secondary); }

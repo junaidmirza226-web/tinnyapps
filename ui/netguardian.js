@@ -875,14 +875,6 @@ async function loadInitialDevices(sweepNow = false) {
       if (!d.is_self) {
         actions += `<button type="button" class="link-btn" data-act="tag" ${attrs}>${d.is_tagged ? "Rename" : "Name it"}</button>`;
       }
-      if (!d.is_self && !d.is_gateway && d.ip) {
-        const isMetered = (window.__ngMeteredIp === d.ip);
-        if (isMetered) {
-          actions += `<button type="button" class="btn btn-sm btn-primary active" data-act="stop-meter" ${attrs} title="Stop live speed meter for this device">Stop Meter</button>`;
-        } else {
-          actions += `<button type="button" class="link-btn" data-act="start-meter" ${attrs} title="Measure live second-by-second speed for this device">Meter Speed</button>`;
-        }
-      }
       const blockable = !d.is_self && !d.is_gateway && d.mac && d.mac !== "--";
       if (blockable) {
         if (d.is_blocked) {
@@ -981,7 +973,7 @@ function renderDiscoveryBadge(d) {
   return ` <span class="device-tag tag-discovery" title="${escapeHtml(title)}">${icon} ${escapeHtml(label)}${escapeHtml(svc)}</span>`;
 }
 
-// Renders ↓/↑ only when a number is genuinely measured. Never invents 0 KB/s.
+// Renders live speed automatically for all connected devices.
 function renderLiveRate(d) {
   const r = d.live_rate || {};
   const hasDl = r.dl_bps !== null && r.dl_bps !== undefined && r.dl_bps > 0;
@@ -995,12 +987,16 @@ function renderLiveRate(d) {
     </span>`;
   }
 
-  if (window.__ngMeteredIp === d.ip) {
-    return `<span class="device-rate device-rate-metering" title="Live meter active">↓ Measuring… &nbsp; ↑ Measuring…</span>`;
+  // Live Wi-Fi speed from router (e.g. Huawei 812 Mbps, 144 Mbps, 24 Mbps):
+  // Renders automatically for all connected devices on auto!
+  if (d.link_rx_mbps != null && d.link_rx_mbps > 0) {
+    const rx = Number(d.link_rx_mbps);
+    const speed = rx >= 1000 ? `${(rx / 1000).toFixed(1)} Gbps` : `${Math.round(rx)} Mbps`;
+    return `<span class="device-rate device-rate-link" title="Real-time Wi-Fi speed negotiated with router">⚡ ${speed}</span>`;
   }
 
   if (r.confidence === "unavailable") {
-    return `<span class="device-rate device-rate-idle" title="Live byte rate cannot be reported by this router. Click 'Meter Speed' to measure live.">↓ — &nbsp; ↑ —</span>`;
+    return `<span class="device-rate device-rate-idle" title="Live speed not reported by this router">↓ — &nbsp; ↑ —</span>`;
   }
   return "";
 }
@@ -2061,17 +2057,29 @@ function deviceRateTotal(d) {
   return link * 1000000;
 }
 
-// Order: This PC and the router stay on top in "Smart"; then online before offline.
+// Order: Online before offline; This PC and router stay on top; Fastest orders by real speed.
 function sortDevices(devices, mode) {
   const nameOf = d => String(d.name || "").toLowerCase();
   const online = d => (d.is_online !== false ? 0 : 1);
   const pin = d => (d.is_self ? 0 : d.is_gateway ? 1 : 2);
   const list = devices.slice();
   list.sort((a, b) => {
-    if (mode === "fastest") return deviceRateTotal(b) - deviceRateTotal(a) || online(a) - online(b) || nameOf(a).localeCompare(nameOf(b));
-    if (mode === "name") return nameOf(a).localeCompare(nameOf(b));
-    if (mode === "blocked") return (b.is_blocked ? 1 : 0) - (a.is_blocked ? 1 : 0) || online(a) - online(b) || nameOf(a).localeCompare(nameOf(b));
-    return pin(a) - pin(b) || online(a) - online(b) || deviceRateTotal(b) - deviceRateTotal(a) || nameOf(a).localeCompare(nameOf(b));
+    // 1. Online devices ALWAYS come before offline/linked devices in ALL sort modes
+    const onlineDiff = online(a) - online(b);
+    if (onlineDiff !== 0) return onlineDiff;
+
+    if (mode === "fastest") {
+      const speedDiff = deviceRateTotal(b) - deviceRateTotal(a);
+      if (speedDiff !== 0) return speedDiff;
+      return pin(a) - pin(b) || nameOf(a).localeCompare(nameOf(b));
+    }
+    if (mode === "name") {
+      return pin(a) - pin(b) || nameOf(a).localeCompare(nameOf(b));
+    }
+    if (mode === "blocked") {
+      return (b.is_blocked ? 1 : 0) - (a.is_blocked ? 1 : 0) || nameOf(a).localeCompare(nameOf(b));
+    }
+    return pin(a) - pin(b) || deviceRateTotal(b) - deviceRateTotal(a) || nameOf(a).localeCompare(nameOf(b));
   });
   return list;
 }
