@@ -392,6 +392,17 @@ class DeviceBandwidthMeter:
             merged[ip] = dict(data)
         for ip, data in self.sample_router(gateway_ip, cfg).items():
             merged[ip] = dict(data)  # router data is authoritative
+        try:
+            from core.device_meter import get_device_meter
+            dm = get_device_meter()
+            if dm.status().get("state") == "running":
+                target_ip = dm.status().get("target_ip")
+                if target_ip:
+                    meter_sample = dm.sample(target_ip)
+                    if meter_sample:
+                        merged[target_ip] = dict(meter_sample)
+        except Exception:
+            pass
         return merged
 
     def for_device(self, ip: str, merged: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:

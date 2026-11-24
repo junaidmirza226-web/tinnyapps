@@ -34,6 +34,7 @@ def test_syntax():
         "core/process_monitor.py",
         "core/device_discovery.py",
         "core/device_bandwidth.py",
+        "core/device_meter.py",
         "core/secrets.py",
         "core/router_client.py",
         "core/history.py",

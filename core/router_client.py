@@ -304,7 +304,11 @@ class RouterClient:
         return bool(self.host and self.username and (self._password or self._encrypted_password))
 
     def _guess_vendor(self) -> str:
-        return "huawei" if self.host.endswith(".100.1") else "generic"
+        if self.host.endswith(".100.1"):
+            return "huawei"
+        if self.host.endswith(".0.1"):
+            return "tenda"
+        return "generic"
 
     # ------------------------------------------------------------------ #
     #  Low level HTTP

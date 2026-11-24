@@ -560,6 +560,31 @@ class NetGuardianBridge:
         ok = clear_router_credentials(gw)
         return {"ok": ok, "message": "Router credentials removed." if ok else "Failed to remove."}
 
+    def start_device_meter(self, ip: str, mac: str = "") -> Dict[str, Any]:
+        """
+        Activates Device Meter mode on a single target IP with fail-safe auto-restore.
+        """
+        from core.device_meter import get_device_meter
+        gw_ip = self.telemetry.gateway_ip or ""
+        gw_mac = getattr(self.telemetry, "gateway_mac", "") or ""
+        local_mac = getattr(self.telemetry, "local_mac", "") or ""
+        meter = get_device_meter()
+        return meter.start(ip, mac, gw_ip, gw_mac, local_mac)
+
+    def stop_device_meter(self) -> Dict[str, Any]:
+        """
+        Stops Device Meter mode and fires an immediate restoration burst.
+        """
+        from core.device_meter import get_device_meter
+        return get_device_meter().stop()
+
+    def get_device_meter_status(self) -> Dict[str, Any]:
+        """
+        Returns the live status of the Device Meter watchdog.
+        """
+        from core.device_meter import get_device_meter
+        return get_device_meter().status()
+
     def test_router_login(self) -> Dict[str, Any]:
         """Actually logs in and reports the truth. Never claims success it didn't get."""
         from core.config import load_config
