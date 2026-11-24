@@ -873,6 +873,8 @@ class NetworkTelemetry:
             dhcp_state = "error"
         self._dhcp_name_state = dhcp_state
 
+        cfg = load_config()
+
         # Sprint 3 / Feature B: real per-device throughput where it is measurable.
         live_rates: Dict[str, Any] = {}
         try:
@@ -880,7 +882,6 @@ class NetworkTelemetry:
         except Exception:
             live_rates = {}
 
-        cfg = load_config()
         tagged = cfg.get("tagged_devices", {})
         discovered: Dict[str, str] = {}
 
