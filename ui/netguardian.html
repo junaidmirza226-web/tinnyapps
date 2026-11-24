@@ -199,6 +199,7 @@
             </div>
             <div class="header-right">
               <span id="devices-count-badge" class="count-pill">0 online</span>
+              <button type="button" class="btn-meter" id="btn-master-meter" onclick="toggleMasterMeter()" title="Turn on live speed metering for all connected devices">⚡ Meter All: OFF</button>
               <select id="device-sort" class="sort-select" onchange="setDeviceSort(this.value)" aria-label="Sort devices" title="Sort devices">
                 <option value="smart">Sort: Smart</option>
                 <option value="fastest">Sort: Fastest</option>
@@ -535,6 +536,37 @@
             <button type="button" onclick="closeOutageModal()" class="btn">Close</button>
             <button type="button" onclick="copyOutageReport()" class="btn btn-primary">Copy report</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Packet Helper Guide Modal -->
+    <div id="helper-modal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>⚡ Enable Live Speed Metering</h3>
+          <button type="button" onclick="closeHelperModal()" class="btn-x" aria-label="Close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-lead">
+            Your router doesn't count live download/upload usage per device.
+            To measure live speeds directly from your PC, Windows requires the free official packet helper (Npcap).
+          </p>
+          <div class="helper-bullets">
+            <div>✅ <strong>100% Free</strong> for personal home use ($0).</div>
+            <div>✅ <strong>Safe &amp; Standard</strong> — used by Wireshark and network diagnostic tools.</div>
+            <div>✅ <strong>Quick 30-second setup</strong> with zero system restarts.</div>
+          </div>
+          <div class="helper-tip">
+            💡 <em>Setup Tip:</em> When installing, keep the default options and make sure <strong>"Install Npcap in WinPcap API-compatible Mode"</strong> is checked.
+          </div>
+          <div id="helper-detect-status" class="helper-detect-pill">
+            <span class="spinner-dot"></span> Waiting for helper installation... (Auto-detecting)
+          </div>
+        </div>
+        <div class="modal-footer split">
+          <button type="button" onclick="closeHelperModal()" class="btn">Cancel</button>
+          <button type="button" onclick="handleOpenHelperDownload()" class="btn btn-primary">⬇️ Open Official Download Page (npcap.com)</button>
         </div>
       </div>
     </div>

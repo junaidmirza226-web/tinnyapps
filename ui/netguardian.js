@@ -988,15 +988,15 @@ function renderLiveRate(d) {
   }
 
   // Live Wi-Fi speed from router (e.g. Huawei 812 Mbps, 144 Mbps, 24 Mbps):
-  // Renders automatically for all connected devices on auto!
+  // Renders clearly as Wi-Fi capacity so it's never confused with live downloading.
   if (d.link_rx_mbps != null && d.link_rx_mbps > 0) {
     const rx = Number(d.link_rx_mbps);
     const speed = rx >= 1000 ? `${(rx / 1000).toFixed(1)} Gbps` : `${Math.round(rx)} Mbps`;
-    return `<span class="device-rate device-rate-link" title="Real-time Wi-Fi speed negotiated with router">⚡ ${speed}</span>`;
+    return `<span class="device-rate device-rate-link" title="Hardware Wi-Fi capacity (maximum physical connection speed with router)">📶 ${speed} capacity</span>`;
   }
 
   if (r.confidence === "unavailable") {
-    return `<span class="device-rate device-rate-idle" title="Live speed not reported by this router">↓ — &nbsp; ↑ —</span>`;
+    return `<span class="device-rate device-rate-idle" title="Live speed not reported by this router. Click 'Meter All' to measure live.">↓ — &nbsp; ↑ —</span>`;
   }
   return "";
 }
@@ -2087,5 +2087,113 @@ function sortDevices(devices, mode) {
 function setDeviceSort(mode) {
   ngDeviceSort = mode;
   savePref("device_sort", mode);
+  loadInitialDevices(false);
+}
+
+// =========================================================================
+// Master Device Meter & Packet Helper Integration
+// =========================================================================
+let ngHelperPoller = null;
+let ngMasterMeterActive = false;
+
+function openHelperModal() {
+  const m = document.getElementById("helper-modal");
+  if (m) m.classList.remove("hidden");
+  startHelperPoller();
+}
+
+function closeHelperModal() {
+  const m = document.getElementById("helper-modal");
+  if (m) m.classList.add("hidden");
+  stopHelperPoller();
+}
+
+async function handleOpenHelperDownload() {
+  try {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.open_helper_download_page) {
+      await window.pywebview.api.open_helper_download_page();
+    } else {
+      window.open("https://npcap.com/#download", "_blank");
+    }
+  } catch (e) {
+    window.open("https://npcap.com/#download", "_blank");
+  }
+}
+
+function startHelperPoller() {
+  stopHelperPoller();
+  const statusEl = document.getElementById("helper-detect-status");
+  ngHelperPoller = setInterval(async () => {
+    try {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_packet_helper_status) return;
+      const res = await window.pywebview.api.get_packet_helper_status();
+      if (res && res.installed) {
+        stopHelperPoller();
+        if (statusEl) {
+          statusEl.className = "helper-detect-pill detected";
+          statusEl.innerHTML = "✅ Packet Helper Detected! Starting Live Meter...";
+        }
+        setTimeout(async () => {
+          closeHelperModal();
+          await activateMasterMeter();
+        }, 1200);
+      }
+    } catch (e) {}
+  }, 1500);
+}
+
+function stopHelperPoller() {
+  if (ngHelperPoller) {
+    clearInterval(ngHelperPoller);
+    ngHelperPoller = null;
+  }
+}
+
+async function toggleMasterMeter() {
+  const btn = document.getElementById("btn-master-meter");
+  if (ngMasterMeterActive) {
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.stop_master_meter) {
+        await window.pywebview.api.stop_master_meter();
+      }
+    } catch (e) {}
+    ngMasterMeterActive = false;
+    if (btn) {
+      btn.className = "btn-meter";
+      btn.textContent = "⚡ Meter All: OFF";
+      btn.title = "Turn on live speed metering for all connected devices";
+    }
+    loadInitialDevices(false);
+  } else {
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.get_packet_helper_status) {
+        const helper = await window.pywebview.api.get_packet_helper_status();
+        if (!helper || !helper.installed) {
+          openHelperModal();
+          return;
+        }
+      }
+    } catch (e) {}
+    await activateMasterMeter();
+  }
+}
+
+async function activateMasterMeter() {
+  const btn = document.getElementById("btn-master-meter");
+  try {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.start_master_meter) {
+      const res = await window.pywebview.api.start_master_meter();
+      if (!res.ok && res.state === "missing_helper") {
+        openHelperModal();
+        return;
+      }
+    }
+  } catch (e) {}
+  ngMasterMeterActive = true;
+  if (btn) {
+    btn.className = "btn-meter active";
+    btn.textContent = "⚡ Metering All: ON";
+    btn.title = "Live speed metering active for all connected devices. Click to turn off.";
+  }
   loadInitialDevices(false);
 }

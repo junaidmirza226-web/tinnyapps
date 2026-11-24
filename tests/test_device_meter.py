@@ -123,6 +123,23 @@ class TestDeviceMeter(unittest.TestCase):
         d_meter.stop()
         self.assertEqual(d_meter.status()["state"], "stopped")
 
+    def test_check_packet_helper_and_master_meter(self):
+        """Validates packet helper detection dict shape and missing helper guard."""
+        from core.device_meter import check_packet_helper
+        helper = check_packet_helper()
+        self.assertIn("installed", helper)
+        self.assertIn("driver_name", helper)
+        self.assertIn("download_url", helper)
+        self.assertEqual(helper["driver_name"], "Npcap")
+
+        meter = DeviceMeter()
+        # When helper is not installed (like in this test environment), start_all guards safely
+        if not helper["installed"]:
+            res = meter.start_all(gateway_ip="192.168.100.1", gateway_mac="30:fb:b8:41:e1:9f")
+            self.assertEqual(res["state"], "missing_helper")
+            self.assertIn("not installed", res["message"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

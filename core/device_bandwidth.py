@@ -396,11 +396,10 @@ class DeviceBandwidthMeter:
             from core.device_meter import get_device_meter
             dm = get_device_meter()
             if dm.status().get("state") == "running":
-                target_ip = dm.status().get("target_ip")
-                if target_ip:
-                    meter_sample = dm.sample(target_ip)
+                for tip in dm.get_metered_ips():
+                    meter_sample = dm.sample(tip)
                     if meter_sample:
-                        merged[target_ip] = dict(meter_sample)
+                        merged[tip] = dict(meter_sample)
         except Exception:
             pass
         return merged

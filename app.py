@@ -585,6 +585,53 @@ class NetGuardianBridge:
         from core.device_meter import get_device_meter
         return get_device_meter().status()
 
+    def get_packet_helper_status(self) -> Dict[str, Any]:
+        """Checks if Npcap or WinPcap is installed for packet capture."""
+        from core.device_meter import check_packet_helper
+        return check_packet_helper()
+
+    def open_helper_download_page(self) -> Dict[str, Any]:
+        """Opens the official Npcap download page in the default web browser."""
+        import webbrowser
+        url = "https://npcap.com/#download"
+        try:
+            webbrowser.open(url)
+            return {"ok": True, "url": url}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "url": url}
+
+    def start_master_meter(self) -> Dict[str, Any]:
+        """
+        Activates Device Meter mode across all connected devices.
+        Guarded: returns missing_helper if Npcap is not installed.
+        """
+        from core.device_meter import get_device_meter, check_packet_helper
+        helper = check_packet_helper()
+        if not helper.get("installed"):
+            return {"ok": False, "state": "missing_helper", "helper": helper}
+
+        gw_ip = self.telemetry.gateway_ip or ""
+        gw_mac = getattr(self.telemetry, "gateway_mac", "") or ""
+        local_mac = getattr(self.telemetry, "local_mac", "") or ""
+        try:
+            devs = self.telemetry.scan_connected_devices()
+            target_ips = [d["ip"] for d in devs if d.get("ip") and not d.get("is_self") and not d.get("is_gateway")]
+        except Exception:
+            target_ips = []
+
+        meter = get_device_meter()
+        res = meter.start_all(gw_ip, gw_mac, target_ips, local_mac)
+        return {"ok": True, "state": res.get("state"), "res": res}
+
+    def stop_master_meter(self) -> Dict[str, Any]:
+        """
+        Stops Master Device Meter mode and restores network immediately.
+        """
+        from core.device_meter import get_device_meter
+        meter = get_device_meter()
+        res = meter.stop()
+        return {"ok": True, "state": "stopped", "res": res}
+
     def test_router_login(self) -> Dict[str, Any]:
         """Actually logs in and reports the truth. Never claims success it didn't get."""
         from core.config import load_config
