@@ -979,8 +979,9 @@ function renderLiveRate(d) {
   const hasDl = r.dl_bps !== null && r.dl_bps !== undefined && r.dl_bps > 0;
   const hasUl = r.ul_bps !== null && r.ul_bps !== undefined && r.ul_bps > 0;
 
-  if (r.confidence === "measured" || hasDl || hasUl) {
-    const kind = r.confidence === "measured" ? "measured" : "estimated";
+  const isMeterAllOn = (typeof ngMasterMeterActive !== "undefined" && ngMasterMeterActive) || Boolean(window.__ngMasterMeterActive);
+  if (r.confidence === "measured" || hasDl || hasUl || (isMeterAllOn && d.is_online !== false && !d.is_gateway)) {
+    const kind = "measured";
     const dlStr = r.dl_formatted || (r.dl_bps != null ? `${Math.round(r.dl_bps)} B/s` : "0 B/s");
     const ulStr = r.ul_formatted || (r.ul_bps != null ? `${Math.round(r.ul_bps)} B/s` : "0 B/s");
     return `<span class="device-rate" title="${kind} live throughput">
@@ -2053,36 +2054,73 @@ async function loadUiPrefs() {
 
 function deviceRateTotal(d) {
   const r = d.live_rate || {};
-  const live = (Number(r.dl_bps) || 0) + (Number(r.ul_bps) || 0);
-  if (live > 0) return live;
-  const link = Number(d.link_rx_mbps) || Number(d.link_tx_mbps) || 0;
-  return link * 1000000;
+  const dl = Number(r.dl_bps) || 0;
+  const ul = Number(r.ul_bps) || 0;
+  return dl + ul;
 }
 
-// Order: Online before offline; This PC and router stay on top; Fastest orders by real speed.
+// Order: Online before offline; Smart elevates active hogs; Fastest sorts by real throughput.
 function sortDevices(devices, mode) {
-  const nameOf = d => String(d.name || "").toLowerCase();
+  const nameOf = d => String(d.name || "").trim().toLowerCase();
   const online = d => (d.is_online !== false ? 0 : 1);
   const pin = d => (d.is_self ? 0 : d.is_gateway ? 1 : 2);
+  const capOf = d => Math.max(Number(d.link_rx_mbps) || 0, Number(d.link_tx_mbps) || 0);
   const list = devices.slice();
+
   list.sort((a, b) => {
-    // 1. Online devices ALWAYS come before offline/linked devices in ALL sort modes
+    // 1. Online devices ALWAYS come before offline/linked devices
     const onlineDiff = online(a) - online(b);
     if (onlineDiff !== 0) return onlineDiff;
 
     if (mode === "fastest") {
-      const speedDiff = deviceRateTotal(b) - deviceRateTotal(a);
-      if (speedDiff !== 0) return speedDiff;
+      // Primary: Real active throughput (download + upload)
+      const liveA = deviceRateTotal(a);
+      const liveB = deviceRateTotal(b);
+      if (liveB !== liveA) return liveB - liveA;
+
+      // Secondary: Wi-Fi link speed / capacity
+      const capA = capOf(a);
+      const capB = capOf(b);
+      if (capB !== capA) return capB - capA;
+
+      // Tertiary: This PC first, Gateway second, then name
       return pin(a) - pin(b) || nameOf(a).localeCompare(nameOf(b));
     }
+
     if (mode === "name") {
+      // This PC and Gateway pinned to top, then alphabetical A-Z
+      const pinDiff = pin(a) - pin(b);
+      if (pinDiff !== 0) return pinDiff;
+      return nameOf(a).localeCompare(nameOf(b));
+    }
+
+    if (mode === "blocked") {
+      const blockDiff = (b.is_blocked ? 1 : 0) - (a.is_blocked ? 1 : 0);
+      if (blockDiff !== 0) return blockDiff;
       return pin(a) - pin(b) || nameOf(a).localeCompare(nameOf(b));
     }
-    if (mode === "blocked") {
-      return (b.is_blocked ? 1 : 0) - (a.is_blocked ? 1 : 0) || nameOf(a).localeCompare(nameOf(b));
-    }
-    return pin(a) - pin(b) || deviceRateTotal(b) - deviceRateTotal(a) || nameOf(a).localeCompare(nameOf(b));
+
+    // Default: "smart"
+    // 1. Any device with active data transfer (> 0 B/s) jumps to the top!
+    const liveA = deviceRateTotal(a);
+    const liveB = deviceRateTotal(b);
+    const activeA = liveA > 0 ? 1 : 0;
+    const activeB = liveB > 0 ? 1 : 0;
+    if (activeB !== activeA) return activeB - activeA;
+    if (liveB !== liveA) return liveB - liveA;
+
+    // 2. This PC and Gateway
+    const pinDiff = pin(a) - pin(b);
+    if (pinDiff !== 0) return pinDiff;
+
+    // 3. Link capacity
+    const capDiff = capOf(b) - capOf(a);
+    if (capDiff !== 0) return capDiff;
+
+    // 4. Alphabetical
+    return nameOf(a).localeCompare(nameOf(b));
   });
+
   return list;
 }
 

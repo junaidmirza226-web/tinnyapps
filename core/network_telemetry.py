@@ -469,6 +469,24 @@ class NetworkTelemetry:
         """
         data = rates.get(ip) if rates else None
 
+        if not data and not is_self:
+            try:
+                from core.device_meter import get_device_meter
+                dm = get_device_meter()
+                if dm.status().get("state") == "running":
+                    data = dm.sample(ip)
+                    if not data and dm.status().get("meter_all"):
+                        return {
+                            "dl_bps": 0.0,
+                            "ul_bps": 0.0,
+                            "dl_formatted": "0 B/s",
+                            "ul_formatted": "0 B/s",
+                            "source": "device_meter",
+                            "confidence": "measured",
+                        }
+            except Exception:
+                pass
+
         if is_self and not data:
             return {"dl_bps": None, "ul_bps": None, "source": "this_pc", "confidence": "measured"}
 
@@ -478,8 +496,8 @@ class NetworkTelemetry:
             return {
                 "dl_bps": dl,
                 "ul_bps": ul,
-                "dl_formatted": NetworkTelemetry.format_bytes(dl) if dl is not None else None,
-                "ul_formatted": NetworkTelemetry.format_bytes(ul) if ul is not None else None,
+                "dl_formatted": data.get("dl_formatted") or (NetworkTelemetry.format_bytes(dl) if dl is not None else "0 B/s"),
+                "ul_formatted": data.get("ul_formatted") or (NetworkTelemetry.format_bytes(ul) if ul is not None else "0 B/s"),
                 "source": data.get("source"),
                 "confidence": data.get("confidence", "estimated"),
             }
@@ -926,6 +944,17 @@ class NetworkTelemetry:
             discovered[self.local_ip] = self.local_mac
         if self.gateway_ip not in discovered and self.gateway_mac:
             discovered[self.gateway_ip] = self.gateway_mac
+
+        # Register discovered devices with live meter if active
+        try:
+            from core.device_meter import get_device_meter
+            dm_active = get_device_meter()
+            if dm_active.status().get("state") == "running" and dm_active.status().get("meter_all"):
+                for d_ip, d_mac in discovered.items():
+                    if d_ip and d_ip != self.local_ip and d_ip != self.gateway_ip:
+                        dm_active.register_device(d_ip, d_mac)
+        except Exception:
+            pass
 
         # Detect if connected to a mobile hotspot
         is_hotspot_net = False

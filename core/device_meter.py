@@ -221,6 +221,7 @@ class DeviceMeter:
 
         # Live throughput tracking
         self._prev_time: float = 0.0
+        self._prev_time_map: Dict[str, float] = {}
         self._byte_totals: Dict[str, Tuple[int, int]] = {}  # ip -> (total_dl, total_ul)
         self._prev_bytes: Dict[str, Tuple[int, int]] = {}
         self._smoothed_dl_map: Dict[str, float] = {}
@@ -247,6 +248,25 @@ class DeviceMeter:
         """Emergency signal trap: restore network immediately before exit."""
         self.stop()
         sys.exit(0)
+
+    def _is_local_subnet(self, ip: str) -> bool:
+        """Checks if an IPv4 address belongs to the gateway's local subnet."""
+        if not ip or not self._gateway_ip:
+            return False
+        if ip.startswith("127.") or ip.startswith("224.") or ip.startswith("239.") or ip.endswith(".255") or ip == "0.0.0.0" or ip == "255.255.255.255":
+            return False
+        gw_prefix = ".".join(self._gateway_ip.split(".")[:3]) + "."
+        return ip.startswith(gw_prefix)
+
+    def register_device(self, ip: str, mac: str = "") -> None:
+        """Dynamically registers or updates a device in active metering."""
+        with self._lock:
+            if not ip or ip == self._gateway_ip:
+                return
+            if self._meter_all:
+                self._tracked_ips.add(ip)
+            if mac and mac != "--":
+                self._device_macs[ip] = mac
 
     def start(
         self,
@@ -286,6 +306,8 @@ class DeviceMeter:
             self._running = True
             self._state = "running"
             self._prev_time = time.perf_counter()
+            self._prev_time_map.clear()
+            self._prev_time_map[self._target_ip] = self._prev_time
             self._smoothed_dl = 0.0
             self._smoothed_ul = 0.0
 
@@ -342,6 +364,7 @@ class DeviceMeter:
             self._running = True
             self._state = "running"
             self._prev_time = time.perf_counter()
+            self._prev_time_map = {ip: self._prev_time for ip in self._tracked_ips}
 
             self._start_threads_if_needed()
             return self.status()
@@ -442,6 +465,18 @@ class DeviceMeter:
                     continue
 
                 eth_type = struct.unpack("!H", raw[12:14])[0]
+                if eth_type == 0x0806 and len(raw) >= 42:
+                    # RFC 826 ARP Frame: learn active device IPs & MACs on subnet
+                    arp_sender_ip = socket.inet_ntoa(raw[28:32])
+                    arp_sender_mac = ":".join(f"{b:02x}" for b in raw[22:28])
+                    if self._is_local_subnet(arp_sender_ip) and arp_sender_ip != self._gateway_ip:
+                        with self._lock:
+                            if self._meter_all:
+                                self._tracked_ips.add(arp_sender_ip)
+                            if arp_sender_mac and not arp_sender_mac.startswith("ff:") and not arp_sender_mac.startswith("00:00:00"):
+                                self._device_macs[arp_sender_ip] = arp_sender_mac
+                    continue
+
                 if eth_type != 0x0800:  # IPv4 only
                     continue
 
@@ -449,8 +484,23 @@ class DeviceMeter:
                 src_ip = socket.inet_ntoa(raw[26:30])
                 dst_ip = socket.inet_ntoa(raw[30:34])
 
+                # Learn MAC and IP dynamically from traffic on local subnet
+                src_mac = ":".join(f"{b:02x}" for b in raw[6:12])
+                dst_mac = ":".join(f"{b:02x}" for b in raw[0:6])
+
                 # Tally download / upload
                 with self._lock:
+                    if self._meter_all:
+                        if self._is_local_subnet(src_ip) and src_ip != self._gateway_ip:
+                            self._tracked_ips.add(src_ip)
+                            if src_mac and not src_mac.startswith("ff:") and not src_mac.startswith("00:00:00"):
+                                self._device_macs[src_ip] = src_mac
+
+                        if self._is_local_subnet(dst_ip) and dst_ip != self._gateway_ip:
+                            self._tracked_ips.add(dst_ip)
+                            if dst_mac and not dst_mac.startswith("ff:") and not dst_mac.startswith("00:00:00"):
+                                self._device_macs[dst_ip] = dst_mac
+
                     if src_ip in self._tracked_ips or (not self._meter_all and src_ip == self._target_ip):
                         cur = self._byte_totals.get(src_ip, (0, 0))
                         self._byte_totals[src_ip] = (cur[0], cur[1] + tot_len)
@@ -579,10 +629,12 @@ class DeviceMeter:
                 self._tracked_ips.add(ip)
 
             now = time.perf_counter()
-            dt = max(0.2, now - self._prev_time)
+            prev_t = self._prev_time_map.get(ip, self._prev_time)
+            dt = max(0.2, now - prev_t) if prev_t > 0 else 1.0
             cur = self._byte_totals.get(ip, (0, 0))
             prev = self._prev_bytes.get(ip, (0, 0))
             self._prev_bytes[ip] = cur
+            self._prev_time_map[ip] = now
             self._prev_time = now
 
             raw_dl = max(0, cur[0] - prev[0]) / dt
