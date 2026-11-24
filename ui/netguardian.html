@@ -45,6 +45,10 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="8" cy="12" r="1.2" fill="currentColor"/></svg>
           <span class="btn-label-wide">Desktop pill</span>
         </button>
+        <button type="button" class="btn btn-icon" id="btn-theme" onclick="cycleTheme()" title="Switch Day / Night mode" aria-label="Switch Day or Night mode">
+          <span id="theme-icon" aria-hidden="true">🌓</span>
+          <span class="btn-label-wide" id="theme-label">Auto</span>
+        </button>
         <span class="top-divider" aria-hidden="true"></span>
         <label class="switch-label" id="advanced-switch-label" for="advanced-switch" title="Show technical details for engineers">
           <span>Advanced</span>
@@ -175,7 +179,7 @@
           </div>
         </div>
 
-        <section class="card hogs-card" aria-label="Apps using your internet">
+        <section class="card hogs-card" id="hogs-card" aria-label="Apps using your internet">
           <div class="card-header">
             <div>
               <h2 class="card-title">Apps using your internet</h2>
@@ -188,13 +192,19 @@
           </div>
         </section>
 
-        <section class="card devices-card" aria-label="Devices on your Wi-Fi">
+        <section class="card devices-card" id="devices-card" aria-label="Devices on your Wi-Fi">
           <div class="card-header">
             <div>
               <h2 class="card-title">Devices on your Wi-Fi</h2>
             </div>
             <div class="header-right">
               <span id="devices-count-badge" class="count-pill">0 online</span>
+              <select id="device-sort" class="sort-select" onchange="setDeviceSort(this.value)" aria-label="Sort devices" title="Sort devices">
+                <option value="smart">Sort: Smart</option>
+                <option value="fastest">Sort: Fastest</option>
+                <option value="name">Sort: Name A–Z</option>
+                <option value="blocked">Sort: Blocked first</option>
+              </select>
               <button type="button" class="header-link" id="btn-refresh-devices">Scan now</button>
             </div>
           </div>
@@ -287,7 +297,7 @@
 
             <!-- ISP report + tools -->
             <article class="card tools-card" id="isp-report">
-              <h3 class="card-title small">Reports &amp; tools</h3>
+              <div class="card-header tight"><h3 class="card-title small">Reports &amp; tools</h3></div>
               <p class="card-note-block">Send a clean summary of your speeds and delays to your internet company.</p>
               <div class="tool-buttons">
                 <button type="button" class="btn btn-primary" id="btn-isp-report" title="Create an ISP support report you can attach to a ticket">Create ISP report</button>

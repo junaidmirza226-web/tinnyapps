@@ -173,6 +173,7 @@ class MIB_IPNETTABLE(ctypes.Structure):
 from core.config import load_config, tag_device, is_device_blocked, update_household_device, get_household_devices
 from core.device_discovery import get_discovery
 from core.device_bandwidth import get_meter
+from core.maker_lookup import maker_for_mac, kind_for_maker
 
 try:
     import winreg          # Windows registry (adapter + PC model lookup)
@@ -990,8 +991,14 @@ class NetworkTelemetry:
                     model = "Mobile Device (Android / iOS Private Wi-Fi MAC)"
                     dev_type = "phone"
                 else:
-                    name = f"Network Device ({oui.upper()})"
-                    model = "LAN Connected Hardware"
+                    # Full public maker list (offline). Better than "Network Device (AA:BB:CC)".
+                    maker = maker_for_mac(mac_str)
+                    if maker:
+                        name = kind_for_maker(maker) or f"{maker} device"
+                        model = f"Made by {maker}"
+                    else:
+                        name = f"Network Device ({oui.upper()})"
+                        model = "LAN Connected Hardware"
                     dev_type = "device"
                 router_origin = "Local Network"
 

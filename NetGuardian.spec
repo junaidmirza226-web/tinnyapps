@@ -8,6 +8,7 @@ added_files = [
     ('ui/netguardian.html', 'ui'),
     ('ui/netguardian.css', 'ui'),
     ('ui/netguardian.js', 'ui'),
+    ('core/data/oui.tsv.gz', 'core/data'),
 ]
 
 a = Analysis(
@@ -39,6 +40,7 @@ a = Analysis(
         'core.router_ai',
         'core.version',
         'core.auto_update',
+        'core.maker_lookup',
         'core.app_traffic',
         'core.optimizer',
         'widget.floating_pill',

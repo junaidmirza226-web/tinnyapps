@@ -866,6 +866,21 @@ class NetGuardianBridge:
         return CURRENT_VERSION
 
     # --- One-click updates (GitHub releases only, fingerprint-verified) ---
+    def get_ui_prefs(self) -> Dict[str, Any]:
+        """Saved Day/Night, device sort order and folded sections."""
+        try:
+            from core.config import get_ui_prefs
+            return get_ui_prefs()
+        except Exception:
+            return {}
+
+    def set_ui_pref(self, key: str, value: Any) -> bool:
+        try:
+            from core.config import set_ui_pref
+            return bool(set_ui_pref(str(key), value))
+        except Exception:
+            return False
+
     def check_for_updates(self) -> Dict[str, Any]:
         """Quietly asks GitHub if a newer NetGuardian exists. Never installs anything."""
         info = auto_update.check_for_update()

@@ -476,7 +476,9 @@ t(box("wifi") === "unknown" && label("wifi") === "Checking…", "no verdict yet 
 // ===================================================================
 console.log("\n=== DEVICES: Block only when the router can really block ===\n");
 eval([grab("loadInitialDevices"), grab("renderLiveRate"), grab("renderRatePending"),
-      grab("renderDeviceLink"), grab("handleDevicesClick")].join("\n"));
+      grab("renderDeviceLink"), grab("handleDevicesClick"),
+      grab("deviceRateTotal"), grab("sortDevices")].join("\n"));
+globalThis.ngDeviceSort = "smart";
 const devs = [
   { name: "This PC", ip: "192.168.1.5", mac: "AA", is_self: true, is_online: true },
   { name: "Router", ip: "192.168.1.1", mac: "BB", is_gateway: true, is_online: true },

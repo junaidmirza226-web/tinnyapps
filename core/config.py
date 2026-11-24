@@ -337,3 +337,32 @@ def clear_router_credentials(gateway_ip: str) -> bool:
 def has_router_credentials(gateway_ip: str) -> bool:
     entry = (get_router_credentials_config().get(gateway_ip) or {})
     return bool(entry.get("username") and entry.get("password_enc"))
+
+
+# ---- Small UI choices (Day/Night, sort order, folded sections) ----
+_UI_PREF_KEYS = {"theme": ("auto", "light", "dark"),
+                 "device_sort": ("smart", "fastest", "name", "blocked")}
+
+
+def get_ui_prefs() -> Dict[str, Any]:
+    prefs = load_config().get("ui_prefs", {})
+    return prefs if isinstance(prefs, dict) else {}
+
+
+def set_ui_pref(key: str, value: Any) -> bool:
+    """Store one UI choice. Only known keys and safe values are accepted."""
+    if key in _UI_PREF_KEYS:
+        if value not in _UI_PREF_KEYS[key]:
+            return False
+    elif key == "collapsed":
+        if not isinstance(value, list) or not all(isinstance(v, str) and len(v) < 60 for v in value):
+            return False
+    else:
+        return False
+    cfg = load_config()
+    prefs = cfg.get("ui_prefs")
+    if not isinstance(prefs, dict):
+        prefs = {}
+    prefs[key] = value
+    cfg["ui_prefs"] = prefs
+    return save_config(cfg)

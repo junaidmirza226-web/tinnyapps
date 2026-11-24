@@ -44,6 +44,7 @@ const initPoller = setInterval(() => {
 setTimeout(() => clearInterval(initPoller), 5000);
 
 function initNetGuardian() {
+  loadUiPrefs();
   setupEventListeners();
   loadInitialDevices();
   startRealtimeLoop();
@@ -818,7 +819,7 @@ async function loadInitialDevices(sweepNow = false) {
       return;
     }
 
-    devices.forEach(d => {
+    sortDevices(devices, ngDeviceSort).forEach(d => {
       const row = document.createElement("div");
       row.className = "list-row device-row" + (d.is_blocked ? " is-blocked" : "");
 
@@ -1925,4 +1926,117 @@ async function refreshRouterLoginButtonState() {
     const cap = await window.pywebview.api.get_router_capabilities();
     updateRouterLoginButton(cap.credentials_configured);
   } catch (e) { /* leave the default label */ }
+}
+
+
+// ---------------------------------------------------------------------------
+// Day/Night, folding sections, device sort order (choices are saved by the app)
+// ---------------------------------------------------------------------------
+const NG_THEME_ORDER = ["auto", "light", "dark"];
+const NG_THEME_LABEL = { auto: "Auto", light: "Day", dark: "Night" };
+const NG_THEME_ICON = { auto: "🌓", light: "☀️", dark: "🌙" };
+let ngTheme = "auto";
+let ngDeviceSort = "smart";
+let ngCollapsed = [];
+
+function savePref(key, value) {
+  try { window.pywebview?.api?.set_ui_pref?.(key, value); } catch (e) { /* not fatal */ }
+}
+
+function applyTheme(t) {
+  ngTheme = NG_THEME_ORDER.includes(t) ? t : "auto";
+  if (ngTheme === "auto") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", ngTheme);
+  const icon = document.getElementById("theme-icon");
+  const label = document.getElementById("theme-label");
+  if (icon) icon.textContent = NG_THEME_ICON[ngTheme];
+  if (label) label.textContent = NG_THEME_LABEL[ngTheme];
+}
+
+function cycleTheme() {
+  const next = NG_THEME_ORDER[(NG_THEME_ORDER.indexOf(ngTheme) + 1) % NG_THEME_ORDER.length];
+  applyTheme(next);
+  savePref("theme", next);
+}
+
+function setCardCollapsed(card, collapsed, persist) {
+  card.classList.toggle("collapsed", collapsed);
+  const b = card.querySelector(":scope > .card-header .collapse-btn");
+  if (b) {
+    b.setAttribute("aria-expanded", String(!collapsed));
+    b.title = collapsed ? "Show this section" : "Hide this section";
+  }
+  if (!persist) return;
+  const id = card.id;
+  ngCollapsed = ngCollapsed.filter(x => x !== id);
+  if (collapsed) ngCollapsed.push(id);
+  savePref("collapsed", ngCollapsed);
+}
+
+function setupCollapsibleCards() {
+  document.querySelectorAll("#hogs-card, #devices-card, #route-map, #sparkline-card, #wifi-details, #isp-report")
+    .forEach(card => {
+      if (card.querySelector(":scope > .card-header .collapse-btn")) return;
+      const header = card.querySelector(":scope > .card-header");
+      if (!header) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "collapse-btn";
+      btn.textContent = "▾";
+      btn.setAttribute("aria-label", "Show or hide this section");
+      btn.addEventListener("click", e => {
+        e.stopPropagation();
+        setCardCollapsed(card, !card.classList.contains("collapsed"), true);
+      });
+      header.appendChild(btn);
+      card.classList.add("collapsible");
+      header.addEventListener("click", e => {
+        if (e.target.closest("button, select, a, input")) return;
+        btn.click();
+      });
+      setCardCollapsed(card, ngCollapsed.includes(card.id), false);
+    });
+}
+
+async function loadUiPrefs() {
+  setupCollapsibleCards();
+  try {
+    const p = (await window.pywebview?.api?.get_ui_prefs?.()) || {};
+    if (p.theme) applyTheme(p.theme); else applyTheme("auto");
+    if (p.device_sort) {
+      ngDeviceSort = p.device_sort;
+      const sel = document.getElementById("device-sort");
+      if (sel) sel.value = ngDeviceSort;
+    }
+    if (Array.isArray(p.collapsed)) {
+      ngCollapsed = p.collapsed;
+      document.querySelectorAll(".card.collapsible").forEach(c => setCardCollapsed(c, ngCollapsed.includes(c.id), false));
+    }
+  } catch (e) { applyTheme("auto"); }
+}
+
+function deviceRateTotal(d) {
+  const r = d.live_rate || {};
+  return (Number(r.dl_bps) || 0) + (Number(r.ul_bps) || 0);
+}
+
+// Order: This PC and the router stay on top in "Smart"; then online before offline.
+function sortDevices(devices, mode) {
+  const nameOf = d => String(d.name || "").toLowerCase();
+  const online = d => (d.is_online !== false ? 0 : 1);
+  const pin = d => (d.is_self ? 0 : d.is_gateway ? 1 : 2);
+  const list = devices.slice();
+  list.sort((a, b) => {
+    if (mode === "fastest") return deviceRateTotal(b) - deviceRateTotal(a) || online(a) - online(b) || nameOf(a).localeCompare(nameOf(b));
+    if (mode === "name") return nameOf(a).localeCompare(nameOf(b));
+    if (mode === "blocked") return (b.is_blocked ? 1 : 0) - (a.is_blocked ? 1 : 0) || online(a) - online(b) || nameOf(a).localeCompare(nameOf(b));
+    return pin(a) - pin(b) || online(a) - online(b) || deviceRateTotal(b) - deviceRateTotal(a) || nameOf(a).localeCompare(nameOf(b));
+  });
+  return list;
+}
+
+function setDeviceSort(mode) {
+  ngDeviceSort = mode;
+  savePref("device_sort", mode);
+  loadInitialDevices(false);
 }
