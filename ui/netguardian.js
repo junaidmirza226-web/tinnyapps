@@ -979,11 +979,13 @@ function renderLiveRate(d) {
   const hasDl = r.dl_bps !== null && r.dl_bps !== undefined && r.dl_bps > 0;
   const hasUl = r.ul_bps !== null && r.ul_bps !== undefined && r.ul_bps > 0;
 
-  if (hasDl || hasUl) {
+  if (r.confidence === "measured" || hasDl || hasUl) {
     const kind = r.confidence === "measured" ? "measured" : "estimated";
+    const dlStr = r.dl_formatted || (r.dl_bps != null ? `${Math.round(r.dl_bps)} B/s` : "0 B/s");
+    const ulStr = r.ul_formatted || (r.ul_bps != null ? `${Math.round(r.ul_bps)} B/s` : "0 B/s");
     return `<span class="device-rate" title="${kind} live throughput">
-      <span class="rate-dl">↓ ${escapeHtml(r.dl_formatted || "0 B/s")}</span>
-      <span class="rate-ul">↑ ${escapeHtml(r.ul_formatted || "0 B/s")}</span>
+      <span class="rate-dl">↓ ${escapeHtml(dlStr)}</span>
+      <span class="rate-ul">↑ ${escapeHtml(ulStr)}</span>
     </span>`;
   }
 
@@ -2152,6 +2154,10 @@ function stopHelperPoller() {
 async function toggleMasterMeter() {
   const btn = document.getElementById("btn-master-meter");
   if (ngMasterMeterActive) {
+    if (window.__meterPollTimer) {
+      clearInterval(window.__meterPollTimer);
+      window.__meterPollTimer = null;
+    }
     try {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.stop_master_meter) {
         await window.pywebview.api.stop_master_meter();
@@ -2196,4 +2202,15 @@ async function activateMasterMeter() {
     btn.title = "Live speed metering active for all connected devices. Click to turn off.";
   }
   loadInitialDevices(false);
+
+  if (!window.__meterPollTimer) {
+    window.__meterPollTimer = setInterval(() => {
+      if (ngMasterMeterActive) {
+        loadInitialDevices(false);
+      } else {
+        clearInterval(window.__meterPollTimer);
+        window.__meterPollTimer = null;
+      }
+    }, 1500);
+  }
 }

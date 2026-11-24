@@ -568,8 +568,9 @@ class NetGuardianBridge:
         gw_ip = self.telemetry.gateway_ip or ""
         gw_mac = getattr(self.telemetry, "gateway_mac", "") or ""
         local_mac = getattr(self.telemetry, "local_mac", "") or ""
+        adapter_name = getattr(self.telemetry, "adapter_name", "") or ""
         meter = get_device_meter()
-        return meter.start(ip, mac, gw_ip, gw_mac, local_mac)
+        return meter.start(ip, mac, gw_ip, gw_mac, local_mac, adapter_name)
 
     def stop_device_meter(self) -> Dict[str, Any]:
         """
@@ -613,14 +614,18 @@ class NetGuardianBridge:
         gw_ip = self.telemetry.gateway_ip or ""
         gw_mac = getattr(self.telemetry, "gateway_mac", "") or ""
         local_mac = getattr(self.telemetry, "local_mac", "") or ""
+        adapter_name = getattr(self.telemetry, "adapter_name", "") or ""
         try:
             devs = self.telemetry.scan_connected_devices()
-            target_ips = [d["ip"] for d in devs if d.get("ip") and not d.get("is_self") and not d.get("is_gateway")]
+            target_devices = [
+                {"ip": d["ip"], "mac": d.get("mac", "")}
+                for d in devs if d.get("ip") and not d.get("is_self") and not d.get("is_gateway")
+            ]
         except Exception:
-            target_ips = []
+            target_devices = []
 
         meter = get_device_meter()
-        res = meter.start_all(gw_ip, gw_mac, target_ips, local_mac)
+        res = meter.start_all(gw_ip, gw_mac, target_devices, local_mac, adapter_name)
         return {"ok": True, "state": res.get("state"), "res": res}
 
     def stop_master_meter(self) -> Dict[str, Any]:
