@@ -784,6 +784,32 @@ function handleDevicesClick(e) {
   else if (d.act === "block") openBlockModal(d.ip, d.mac, d.name);
   else if (d.act === "unblock") unblockDevice(d.mac);
   else if (d.act === "router-block") blockOnRouterPage(d.mac);
+  else if (d.act === "start-meter") startDeviceMeter(d.ip, d.mac);
+  else if (d.act === "stop-meter") stopDeviceMeter();
+}
+
+async function startDeviceMeter(ip, mac) {
+  try {
+    if (window.pywebview?.api?.start_device_meter) {
+      await window.pywebview.api.start_device_meter(ip, mac);
+      window.__ngMeteredIp = ip;
+      loadInitialDevices(false);
+    }
+  } catch (err) {
+    console.error("Start meter error:", err);
+  }
+}
+
+async function stopDeviceMeter() {
+  try {
+    if (window.pywebview?.api?.stop_device_meter) {
+      await window.pywebview.api.stop_device_meter();
+      window.__ngMeteredIp = null;
+      loadInitialDevices(false);
+    }
+  } catch (err) {
+    console.error("Stop meter error:", err);
+  }
 }
 
 async function loadInitialDevices(sweepNow = false) {
@@ -848,6 +874,14 @@ async function loadInitialDevices(sweepNow = false) {
       let actions = "";
       if (!d.is_self) {
         actions += `<button type="button" class="link-btn" data-act="tag" ${attrs}>${d.is_tagged ? "Rename" : "Name it"}</button>`;
+      }
+      if (!d.is_self && !d.is_gateway && d.ip) {
+        const isMetered = (window.__ngMeteredIp === d.ip);
+        if (isMetered) {
+          actions += `<button type="button" class="btn btn-sm btn-primary active" data-act="stop-meter" ${attrs} title="Stop live speed meter for this device">Stop Meter</button>`;
+        } else {
+          actions += `<button type="button" class="link-btn" data-act="start-meter" ${attrs} title="Measure live second-by-second speed for this device">Meter Speed</button>`;
+        }
       }
       const blockable = !d.is_self && !d.is_gateway && d.mac && d.mac !== "--";
       if (blockable) {
@@ -961,8 +995,12 @@ function renderLiveRate(d) {
     </span>`;
   }
 
+  if (window.__ngMeteredIp === d.ip) {
+    return `<span class="device-rate device-rate-metering" title="Live meter active">↓ Measuring… &nbsp; ↑ Measuring…</span>`;
+  }
+
   if (r.confidence === "unavailable") {
-    return `<span class="device-rate device-rate-idle" title="Per-device traffic cannot be seen from this PC without router login">↓ — &nbsp; ↑ —</span>`;
+    return `<span class="device-rate device-rate-idle" title="Live byte rate cannot be reported by this router. Click 'Meter Speed' to measure live.">↓ — &nbsp; ↑ —</span>`;
   }
   return "";
 }
@@ -2017,7 +2055,10 @@ async function loadUiPrefs() {
 
 function deviceRateTotal(d) {
   const r = d.live_rate || {};
-  return (Number(r.dl_bps) || 0) + (Number(r.ul_bps) || 0);
+  const live = (Number(r.dl_bps) || 0) + (Number(r.ul_bps) || 0);
+  if (live > 0) return live;
+  const link = Number(d.link_rx_mbps) || Number(d.link_tx_mbps) || 0;
+  return link * 1000000;
 }
 
 // Order: This PC and the router stay on top in "Smart"; then online before offline.
