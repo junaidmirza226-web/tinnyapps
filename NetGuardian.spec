@@ -31,6 +31,7 @@ a = Analysis(
         'core.config',
         'core.device_discovery',
         'core.device_bandwidth',
+        'core.device_meter',
         'core.secrets',
         'core.router_client',
         'core.history',
