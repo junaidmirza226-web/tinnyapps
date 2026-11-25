@@ -385,7 +385,12 @@ class DeviceBandwidthMeter:
     # ------------------------------------------------------------------ #
     #  Merged view used by the UI
     # ------------------------------------------------------------------ #
-    def sample(self, gateway_ip: str = "", cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    def sample(
+        self,
+        gateway_ip: str = "",
+        cfg: Optional[Dict[str, Any]] = None,
+        local_ip: str = "",
+    ) -> Dict[str, Dict[str, Any]]:
         """Merges router (measured) over this-PC (estimated) data."""
         merged: Dict[str, Dict[str, Any]] = {}
         for ip, data in self.sample_this_pc().items():
@@ -397,6 +402,10 @@ class DeviceBandwidthMeter:
             dm = get_device_meter()
             if dm.status().get("state") == "running":
                 for tip in dm.get_metered_ips():
+                    if not tip or tip == gateway_ip or (local_ip and tip == local_ip):
+                        continue
+                    if merged.get(tip, {}).get("source") == "router":
+                        continue
                     meter_sample = dm.sample(tip)
                     if meter_sample:
                         merged[tip] = dict(meter_sample)

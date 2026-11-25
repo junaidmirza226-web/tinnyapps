@@ -57,6 +57,10 @@ function initNetGuardian() {
   refreshRouterLoginButtonState();
   setTimeout(() => refreshOptimizeState(), 1500);
 
+  // Wired Device Meter availability + live connection check
+  refreshWiredMeterUI();
+  setInterval(() => refreshWiredMeterUI(), 6000);
+
   // Sprint 6: router DHCP naming status (where phone names come from)
   refreshDhcpNameStatus();
   setTimeout(() => refreshDhcpNameStatus(), 6000);   // DHCP fetch is async
@@ -933,8 +937,8 @@ function renderDhcpNameStatus(info) {
     box.innerText = "⏳ Reading device names from your router…";
   } else if (state === "idle" || info.error === "no_credentials") {
     box.className = "dhcp-status warn";
-    box.innerText = "💡 Add your router login (click “Link your router” at the top) so phones show " +
-                    "their real names (e.g. realme-GT-6) instead of \"Smartphone\".";
+    box.innerText = "💡 Add your router login (optional, Huawei/Tenda) so phones show " +
+                    "their real names instead of \"Smartphone\".";
   } else {
     box.className = "dhcp-status warn";
     box.innerText = `⚠️ Could not read the router's device list (${info.error || "unknown"}). ` +
@@ -945,7 +949,17 @@ function renderDhcpNameStatus(info) {
 async function refreshDhcpNameStatus() {
   if (!window.pywebview?.api?.get_dhcp_client_names) return;
   try {
-    renderDhcpNameStatus(await window.pywebview.api.get_dhcp_client_names(false));
+    let cap = window.__ngCaps;
+    if (!cap && window.pywebview?.api?.get_router_capabilities) {
+      try { cap = await window.pywebview.api.get_router_capabilities(); window.__ngCaps = cap; } catch (e) {}
+    }
+    const info = await window.pywebview.api.get_dhcp_client_names(false);
+    // Keep the dashboard calm for users with unsupported routers (TP-Link, Asus, Netgear, etc.)
+    if (cap && !cap.supported_for_login && !cap.credentials_configured) {
+      renderDhcpNameStatus(null);
+      return;
+    }
+    renderDhcpNameStatus(info);
   } catch (e) {
     renderDhcpNameStatus({ state: "error", error: "bridge error" });
   }
@@ -976,12 +990,13 @@ function renderDiscoveryBadge(d) {
 // Renders live speed automatically for all connected devices.
 function renderLiveRate(d) {
   const r = d.live_rate || {};
+  const hasNums = (r.dl_bps !== null && r.dl_bps !== undefined) || (r.ul_bps !== null && r.ul_bps !== undefined);
   const hasDl = r.dl_bps !== null && r.dl_bps !== undefined && r.dl_bps > 0;
   const hasUl = r.ul_bps !== null && r.ul_bps !== undefined && r.ul_bps > 0;
 
   const isMeterAllOn = (typeof ngMasterMeterActive !== "undefined" && ngMasterMeterActive) || Boolean(window.__ngMasterMeterActive);
-  if (r.confidence === "measured" || hasDl || hasUl || (isMeterAllOn && d.is_online !== false && !d.is_gateway)) {
-    const kind = "measured";
+  if ((r.confidence === "measured" && hasNums) || hasDl || hasUl || (isMeterAllOn && d.is_online !== false && !d.is_gateway && !d.is_self)) {
+    const kind = r.confidence === "measured" ? "measured" : "estimated";
     const dlStr = r.dl_formatted || (r.dl_bps != null ? `${Math.round(r.dl_bps)} B/s` : "0 B/s");
     const ulStr = r.ul_formatted || (r.ul_bps != null ? `${Math.round(r.ul_bps)} B/s` : "0 B/s");
     return `<span class="device-rate" title="${kind} live throughput">
@@ -998,8 +1013,8 @@ function renderLiveRate(d) {
     return `<span class="device-rate device-rate-link" title="Hardware Wi-Fi capacity (maximum physical connection speed with router)">📶 ${speed} capacity</span>`;
   }
 
-  if (r.confidence === "unavailable") {
-    return `<span class="device-rate device-rate-idle" title="Live speed not reported by this router. Click 'Meter All' to measure live.">↓ — &nbsp; ↑ —</span>`;
+  if (r.confidence === "unavailable" || (d.is_self && !hasNums)) {
+    return `<span class="device-rate device-rate-idle" title="Live speed not reported by this router.">↓ — &nbsp; ↑ —</span>`;
   }
   return "";
 }
@@ -1138,7 +1153,7 @@ window.handleRouterBadgeClick = async function() {
   if (!window.pywebview?.api?.get_router_capabilities) { handleOpenRouter(); return; }
   try {
     const cap = await window.pywebview.api.get_router_capabilities();
-    if (!cap.credentials_configured) {
+    if (!cap.credentials_configured && cap.supported_for_login) {
       openRouterLoginModal();
       return;
     }
@@ -1529,6 +1544,7 @@ window.toggleAdvancedMode = function() {
     updateTopHogsUI(window.__ngLastApps);
   }
   if (isAdvancedMode) {
+    refreshWiredMeterUI();
     document.getElementById("advanced-tech-section")?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
   }
 };
@@ -1884,14 +1900,14 @@ window.handleSaveRouterLogin = async function() {
   if (saveBtn) { saveBtn.disabled = true; saveBtn.innerText = "Saving…"; }
 
   try {
-    const saved = await window.pywebview.api.save_router_credentials(username, password, vendor);
+    const saved = await window.pywebview.api.save_router_credentials(username, password, vendor, "http", ip);
     if (!saved.ok) {
       setRouterLoginStatus(saved.message || "Could not save the credentials.", "bad");
       return;
     }
 
     setRouterLoginStatus("Password saved securely. Testing the login…", "");
-    const test = await window.pywebview.api.test_router_login();
+    const test = await window.pywebview.api.test_router_login(ip);
 
     if (!test.ok) {
       // Saved but not working: say exactly that. Do not claim success.
@@ -1911,13 +1927,13 @@ window.handleSaveRouterLogin = async function() {
     } else {
       setRouterLoginStatus(
         `✅ Login works, but the router returned no device names ` +
-        `(${names?.error || "empty table"}). Block buttons will still work.`, "warn");
+        `(${names?.error || "empty table"}). You can still open your router page.`, "warn");
     }
 
     // Make it visible right away instead of waiting for the next poll
     await loadInitialDevices();
     refreshDhcpNameStatus();
-    updateRouterLoginButton(true);
+    refreshRouterLoginButtonState();
 
     setTimeout(() => closeRouterLoginModal(), 1600);
   } catch (err) {
@@ -1930,38 +1946,48 @@ window.handleSaveRouterLogin = async function() {
 
 window.handleClearRouterLogin = async function() {
   if (!window.pywebview?.api) return;
+  const ip = (document.getElementById("rl-ip")?.value || "").trim();
   try {
-    const res = await window.pywebview.api.clear_router_credentials();
+    const res = await window.pywebview.api.clear_router_credentials(ip);
     setRouterLoginStatus(res.message || "Saved login removed.", res.ok ? "warn" : "bad");
     const passEl = document.getElementById("rl-password");
     if (passEl) { passEl.value = ""; passEl.placeholder = "Your router admin password"; }
-    updateRouterLoginButton(false);
+    refreshRouterLoginButtonState();
     refreshDhcpNameStatus();
   } catch (e) {
     setRouterLoginStatus("Could not remove the saved login.", "bad");
   }
 };
 
-// The top-bar pill says "Router linked" only when a router login is saved.
-function updateRouterLoginButton(configured) {
+// The top-bar pill says "Router linked" when signed in, "Link your router" only when Huawei/Tenda
+// can benefit from login, and calm "Router page" for all other routers.
+function updateRouterLoginButton(configured, cap) {
   const pill = document.getElementById("badge-router-status");
   const text = document.getElementById("router-pill-text");
   const dot = document.getElementById("router-pill-dot");
+  const canLogin = Boolean(cap && cap.supported_for_login);
+  const label = configured
+    ? "Router linked"
+    : (canLogin ? "Link your router" : (cap?.gateway_brand ? `${cap.gateway_brand} page` : "Router page"));
   if (pill) {
     pill.classList.toggle("linked", !!configured);
+    pill.classList.toggle("neutral", !configured && !canLogin);
     pill.title = configured
       ? "Signed in to your router. Click to open your router's page."
-      : "Click to sign in to your router so device names and Block work";
+      : (canLogin
+          ? "Click to sign in to your Huawei/Tenda router (optional)"
+          : "Open your router's settings page inside NetGuardian");
   }
-  if (text) text.innerText = configured ? "Router linked" : "Link your router";
-  if (dot) dot.className = configured ? "dot dot-green" : "dot dot-amber";
+  if (text) text.innerText = label;
+  if (dot) dot.className = configured ? "dot dot-green" : (canLogin ? "dot dot-amber" : "dot dot-neutral");
 }
 
 async function refreshRouterLoginButtonState() {
   if (!window.pywebview?.api?.get_router_capabilities) return;
   try {
     const cap = await window.pywebview.api.get_router_capabilities();
-    updateRouterLoginButton(cap.credentials_configured);
+    window.__ngCaps = cap;
+    updateRouterLoginButton(cap.credentials_configured, cap);
   } catch (e) { /* leave the default label */ }
 }
 
@@ -2189,6 +2215,62 @@ function stopHelperPoller() {
   }
 }
 
+async function refreshWiredMeterUI() {
+  const statusEl = document.getElementById("wired-meter-status");
+  const btn = document.getElementById("btn-master-meter");
+  if (!window.pywebview?.api?.get_device_meter_status) return;
+  try {
+    const st = await window.pywebview.api.get_device_meter_status();
+    const med = st.connection_medium || {};
+    const isWired = Boolean(med.is_wired);
+    const adapter = med.adapter || "Network adapter";
+    window.__ngIsWired = isWired;
+
+    // Auto-stop meter if Ethernet cable was unplugged
+    if (!isWired && ngMasterMeterActive) {
+      if (window.__meterPollTimer) {
+        clearInterval(window.__meterPollTimer);
+        window.__meterPollTimer = null;
+      }
+      ngMasterMeterActive = false;
+      window.__ngMasterMeterActive = false;
+      try { await window.pywebview.api.stop_master_meter(); } catch (e) {}
+      loadInitialDevices(false);
+    }
+
+    if (statusEl) {
+      if (!isWired) {
+        statusEl.className = "helper-detect-pill warn";
+        statusEl.textContent = `🟡 Wi-Fi connected (${adapter}) — plug in an Ethernet cable to enable wired metering.`;
+      } else if (st.helper_installed) {
+        statusEl.className = "helper-detect-pill detected";
+        statusEl.textContent = `🟢 Ethernet cable active (${adapter}) — ready for wired metering.`;
+      } else {
+        statusEl.className = "helper-detect-pill";
+        statusEl.textContent = `🔵 Ethernet cable active (${adapter}) — free Npcap driver needed when turning ON.`;
+      }
+    }
+
+    if (btn) {
+      if (!isWired) {
+        btn.className = "btn-meter disabled";
+        btn.textContent = "🔌 Ethernet Required";
+        btn.title = "Plug in an Ethernet cable first — running on Wi-Fi slows phones down";
+      } else if (ngMasterMeterActive || st.state === "running") {
+        ngMasterMeterActive = true;
+        window.__ngMasterMeterActive = true;
+        btn.className = "btn-meter active";
+        btn.textContent = "⚡ Wired Meter: ON";
+        btn.title = "Wired device metering active. Click to turn off.";
+      } else {
+        btn.className = "btn-meter";
+        btn.textContent = "⚡ Wired Meter: OFF";
+        btn.title = "Turn on live speed metering over wired Ethernet";
+      }
+    }
+  } catch (e) {}
+}
+
 async function toggleMasterMeter() {
   const btn = document.getElementById("btn-master-meter");
   if (ngMasterMeterActive) {
@@ -2197,20 +2279,30 @@ async function toggleMasterMeter() {
       window.__meterPollTimer = null;
     }
     try {
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.stop_master_meter) {
+      if (window.pywebview?.api?.stop_master_meter) {
         await window.pywebview.api.stop_master_meter();
       }
     } catch (e) {}
     ngMasterMeterActive = false;
+    window.__ngMasterMeterActive = false;
     if (btn) {
       btn.className = "btn-meter";
-      btn.textContent = "⚡ Meter All: OFF";
-      btn.title = "Turn on live speed metering for all connected devices";
+      btn.textContent = "⚡ Wired Meter: OFF";
+      btn.title = "Turn on live speed metering over wired Ethernet";
     }
     loadInitialDevices(false);
+    refreshWiredMeterUI();
   } else {
     try {
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.get_packet_helper_status) {
+      if (window.pywebview?.api?.get_connection_medium) {
+        const med = await window.pywebview.api.get_connection_medium();
+        if (!med || !med.is_wired) {
+          showFeedback("🔌 Plug in an Ethernet cable first — using this over Wi-Fi slows phones down.");
+          refreshWiredMeterUI();
+          return;
+        }
+      }
+      if (window.pywebview?.api?.get_packet_helper_status) {
         const helper = await window.pywebview.api.get_packet_helper_status();
         if (!helper || !helper.installed) {
           openHelperModal();
@@ -2225,21 +2317,30 @@ async function toggleMasterMeter() {
 async function activateMasterMeter() {
   const btn = document.getElementById("btn-master-meter");
   try {
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.start_master_meter) {
+    if (window.pywebview?.api?.start_master_meter) {
       const res = await window.pywebview.api.start_master_meter();
-      if (!res.ok && res.state === "missing_helper") {
-        openHelperModal();
-        return;
+      if (!res.ok) {
+        if (res.state === "missing_helper") {
+          openHelperModal();
+          return;
+        }
+        if (res.state === "wifi_not_supported") {
+          showFeedback(res.message || "🔌 Plug in an Ethernet cable first.");
+          refreshWiredMeterUI();
+          return;
+        }
       }
     }
   } catch (e) {}
   ngMasterMeterActive = true;
+  window.__ngMasterMeterActive = true;
   if (btn) {
     btn.className = "btn-meter active";
-    btn.textContent = "⚡ Metering All: ON";
-    btn.title = "Live speed metering active for all connected devices. Click to turn off.";
+    btn.textContent = "⚡ Wired Meter: ON";
+    btn.title = "Wired device metering active. Click to turn off.";
   }
   loadInitialDevices(false);
+  refreshWiredMeterUI();
 
   if (!window.__meterPollTimer) {
     window.__meterPollTimer = setInterval(() => {

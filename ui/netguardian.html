@@ -20,10 +20,10 @@
           </svg>
         </div>
         <h1 class="brand-name">NetGuardian</h1>
-        <button type="button" class="router-pill" id="badge-router-status" onclick="handleRouterBadgeClick()"
-                title="Click to sign in to your router">
-          <span class="dot dot-amber" id="router-pill-dot"></span>
-          <span id="router-pill-text">Link your router</span>
+        <button type="button" class="router-pill neutral" id="badge-router-status" onclick="handleRouterBadgeClick()"
+                title="Open your router settings page inside NetGuardian">
+          <span class="dot dot-neutral" id="router-pill-dot"></span>
+          <span id="router-pill-text">Router page</span>
         </button>
       </div>
 
@@ -199,7 +199,6 @@
             </div>
             <div class="header-right">
               <span id="devices-count-badge" class="count-pill">0 online</span>
-              <button type="button" class="btn-meter" id="btn-master-meter" onclick="toggleMasterMeter()" title="Turn on live speed metering for all connected devices">⚡ Meter All: OFF</button>
               <select id="device-sort" class="sort-select" onchange="setDeviceSort(this.value)" aria-label="Sort devices" title="Sort devices">
                 <option value="smart">Sort: Smart</option>
                 <option value="fastest">Sort: Fastest</option>
@@ -313,6 +312,28 @@
                 <div class="bw-box"><span class="bw-direction">Upload</span><strong id="live-ul-text" class="selectable">0.0 KB/s</strong></div>
               </div>
             </article>
+
+            <!-- Wired-only Device Meter (Advanced, OFF by default) -->
+            <article class="card wired-meter-card" id="wired-meter-card">
+              <div class="card-header tight">
+                <div>
+                  <h3 class="card-title small">Wired Device Speed Meter</h3>
+                  <div class="card-subtitle">OFF by default &middot; Measures live phone/TV speeds only when this PC is plugged in via Ethernet cable.</div>
+                </div>
+                <button type="button" class="btn-meter" id="btn-master-meter" onclick="toggleMasterMeter()" title="Plug in an Ethernet cable to enable wired device metering">⚡ Meter All: OFF</button>
+              </div>
+              <div id="wired-meter-status" class="helper-detect-pill">
+                Checking connection type…
+              </div>
+              <div class="wired-tradeoffs">
+                <div class="tradeoff-title">Brief tradeoffs to know before turning ON:</div>
+                <ul class="tradeoff-list">
+                  <li><strong>Ethernet cable required:</strong> Works over wired cable so Wi-Fi speeds stay untouched (disabled on Wi-Fi).</li>
+                  <li><strong>Router/phone limits:</strong> Strict routers (Client Isolation) or sleeping phones may ignore redirection and stay at 0 B/s.</li>
+                  <li><strong>Security alerts:</strong> Windows Defender or antivirus apps may show a prompt when local traffic redirection turns ON.</li>
+                </ul>
+              </div>
+            </article>
           </div>
         </section>
       </main>
@@ -372,8 +393,8 @@
         </div>
         <div class="modal-body">
           <p class="modal-lead">
-            Your router knows every device's real name. Signing in lets NetGuardian show
-            phone names like <b>realme-GT-6</b> and makes the Block button work.
+            Optional — supported on Huawei and Tenda routers to read device names directly from your router's lease list.
+            All other routers work automatically without signing in (use <b>Router page</b> anytime).
           </p>
           <p class="modal-privacy">The password is encrypted with Windows DPAPI and never stored as plain text.</p>
 
@@ -549,8 +570,7 @@
         </div>
         <div class="modal-body">
           <p class="modal-lead">
-            Your router doesn't count live download/upload usage per device.
-            To measure live speeds directly from your PC, Windows requires the free official packet helper (Npcap).
+            To measure live speeds per phone or TV on a wired connection, Windows requires the free official packet helper (Npcap).
           </p>
           <div class="helper-bullets">
             <div>✅ <strong>100% Free</strong> for personal home use ($0).</div>

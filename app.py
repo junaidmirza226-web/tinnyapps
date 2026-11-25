@@ -417,27 +417,43 @@ class NetGuardianBridge:
     def get_router_capabilities(self) -> Dict[str, Any]:
         """
         Tells the UI exactly what router control can do right now, so it never
-        promises a Kick it cannot perform.
+        promises a Kick it cannot perform or nags unsupported routers.
         """
         from core.config import has_router_credentials, get_router_credentials_config
         from core.router_client import ADAPTER_STATUS
+        from core.maker_lookup import maker_for_mac
 
         gw = self.telemetry.gateway_ip or ""
+        gw_mac = getattr(self.telemetry, "gateway_mac", "") or ""
+        gw_maker = maker_for_mac(gw_mac) if gw_mac else None
         configured = has_router_credentials(gw)
         entry = (get_router_credentials_config().get(gw) or {})
-        vendor = (entry.get("vendor") or ("huawei" if gw.endswith(".100.1") else "")).lower()
-        adapter = ADAPTER_STATUS.get(vendor, {})
+
+        detected_vendor = (entry.get("vendor") or "").lower()
+        if not detected_vendor:
+            maker_low = (gw_maker or "").lower()
+            if "huawei" in maker_low or gw.endswith(".100.1"):
+                detected_vendor = "huawei"
+            elif "tenda" in maker_low:
+                detected_vendor = "tenda"
+
+        adapter = ADAPTER_STATUS.get(detected_vendor, {})
+        supported_for_login = detected_vendor in ("huawei", "tenda")
+        medium = self.telemetry.get_connection_medium()
 
         return {
             "gateway_ip": gw,
+            "gateway_brand": gw_maker or "",
             "credentials_configured": configured,
             "username": entry.get("username", ""),
-            "vendor": vendor or "unknown",
-            "adapter_label": adapter.get("label", "Unknown router"),
+            "vendor": detected_vendor or "unknown",
+            "supported_for_login": supported_for_login,
+            "adapter_label": adapter.get("label", gw_maker or "Standard Router"),
             "can_block": bool(configured and adapter.get("block")),
             "per_device_counters": bool(configured and adapter.get("per_device_counters")),
             "note": adapter.get("note", ""),
             "adapters": ADAPTER_STATUS,
+            "connection_medium": medium,
         }
 
     # ------------------------------------------------------------------ #
@@ -546,31 +562,43 @@ class NetGuardianBridge:
                 "message": verdict.get("reason") or "Could not confirm the unit."}
 
     def save_router_credentials(self, username: str, password: str,
-                                vendor: str = "", scheme: str = "http") -> Dict[str, Any]:
+                                vendor: str = "", scheme: str = "http",
+                                gateway_ip: str = "") -> Dict[str, Any]:
         """Stores router login in DPAPI. The password never lands in plaintext."""
         from core.config import set_router_credentials
-        gw = self.telemetry.gateway_ip or ""
+        gw = (gateway_ip or "").strip() or self.telemetry.gateway_ip or ""
         if not gw:
             return {"ok": False, "error": "no_gateway", "message": "No gateway detected."}
+        self._last_configured_gw = gw
         return set_router_credentials(gw, username, password, vendor, scheme)
 
-    def clear_router_credentials(self) -> Dict[str, Any]:
+    def clear_router_credentials(self, gateway_ip: str = "") -> Dict[str, Any]:
         from core.config import clear_router_credentials
-        gw = self.telemetry.gateway_ip or ""
+        gw = (gateway_ip or "").strip() or getattr(self, "_last_configured_gw", "") or self.telemetry.gateway_ip or ""
         ok = clear_router_credentials(gw)
         return {"ok": ok, "message": "Router credentials removed." if ok else "Failed to remove."}
 
     def start_device_meter(self, ip: str, mac: str = "") -> Dict[str, Any]:
         """
         Activates Device Meter mode on a single target IP with fail-safe auto-restore.
+        Requires a wired Ethernet connection so home Wi-Fi speeds stay untouched.
         """
         from core.device_meter import get_device_meter
+        medium = self.telemetry.get_connection_medium()
+        if not medium.get("is_wired"):
+            return {
+                "ok": False,
+                "state": "wifi_not_supported",
+                "medium": medium,
+                "message": "Plug in an Ethernet cable first. Using this over Wi-Fi slows phones down.",
+            }
         gw_ip = self.telemetry.gateway_ip or ""
         gw_mac = getattr(self.telemetry, "gateway_mac", "") or ""
+        local_ip = getattr(self.telemetry, "local_ip", "") or ""
         local_mac = getattr(self.telemetry, "local_mac", "") or ""
         adapter_name = getattr(self.telemetry, "adapter_name", "") or ""
         meter = get_device_meter()
-        return meter.start(ip, mac, gw_ip, gw_mac, local_mac, adapter_name)
+        return meter.start(ip, mac, gw_ip, gw_mac, local_mac, adapter_name, local_ip=local_ip)
 
     def stop_device_meter(self) -> Dict[str, Any]:
         """
@@ -579,12 +607,18 @@ class NetGuardianBridge:
         from core.device_meter import get_device_meter
         return get_device_meter().stop()
 
+    def get_connection_medium(self) -> Dict[str, Any]:
+        """Reports whether the active network adapter is wired Ethernet or Wi-Fi."""
+        return self.telemetry.get_connection_medium()
+
     def get_device_meter_status(self) -> Dict[str, Any]:
         """
-        Returns the live status of the Device Meter watchdog.
+        Returns the live status of the Device Meter watchdog plus active medium.
         """
         from core.device_meter import get_device_meter
-        return get_device_meter().status()
+        st = get_device_meter().status()
+        st["connection_medium"] = self.telemetry.get_connection_medium()
+        return st
 
     def get_packet_helper_status(self) -> Dict[str, Any]:
         """Checks if Npcap or WinPcap is installed for packet capture."""
@@ -603,16 +637,26 @@ class NetGuardianBridge:
 
     def start_master_meter(self) -> Dict[str, Any]:
         """
-        Activates Device Meter mode across all connected devices.
-        Guarded: returns missing_helper if Npcap is not installed.
+        Activates Device Meter mode across all connected client devices.
+        Enforces wired Ethernet + Npcap helper guards so Wi-Fi users never suffer slowdown.
         """
         from core.device_meter import get_device_meter, check_packet_helper
+        medium = self.telemetry.get_connection_medium()
+        if not medium.get("is_wired"):
+            return {
+                "ok": False,
+                "state": "wifi_not_supported",
+                "medium": medium,
+                "message": "Ethernet cable required: plug in a network cable to enable wired device metering without slowing Wi-Fi.",
+            }
+
         helper = check_packet_helper()
         if not helper.get("installed"):
             return {"ok": False, "state": "missing_helper", "helper": helper}
 
         gw_ip = self.telemetry.gateway_ip or ""
         gw_mac = getattr(self.telemetry, "gateway_mac", "") or ""
+        local_ip = getattr(self.telemetry, "local_ip", "") or ""
         local_mac = getattr(self.telemetry, "local_mac", "") or ""
         adapter_name = getattr(self.telemetry, "adapter_name", "") or ""
         try:
@@ -625,8 +669,8 @@ class NetGuardianBridge:
             target_devices = []
 
         meter = get_device_meter()
-        res = meter.start_all(gw_ip, gw_mac, target_devices, local_mac, adapter_name)
-        return {"ok": True, "state": res.get("state"), "res": res}
+        res = meter.start_all(gw_ip, gw_mac, target_devices, local_mac, adapter_name, local_ip=local_ip)
+        return {"ok": True, "state": res.get("state"), "res": res, "medium": medium}
 
     def stop_master_meter(self) -> Dict[str, Any]:
         """
@@ -637,27 +681,30 @@ class NetGuardianBridge:
         res = meter.stop()
         return {"ok": True, "state": "stopped", "res": res}
 
-    def test_router_login(self) -> Dict[str, Any]:
+    def test_router_login(self, gateway_ip: str = "") -> Dict[str, Any]:
         """Actually logs in and reports the truth. Never claims success it didn't get."""
         from core.config import load_config
         from core.router_client import client_for
-        gw = self.telemetry.gateway_ip or ""
+        gw = (gateway_ip or "").strip() or getattr(self, "_last_configured_gw", "") or self.telemetry.gateway_ip or ""
         client = client_for(gw, load_config())
         if not client.credentials_configured():
             return {"ok": False, "error": "no_credentials",
                     "message": "No router credentials saved yet."}
         if client.vendor == "huawei":
             res = client.login_huawei()
-            if res.get("ok"):
-                # Fresh login: force the device-name cache to refetch now instead
-                # of waiting out its TTL. Go through the module, because the
-                # background worker replaces the _DHCP_CACHE dict object.
-                from core import router_client as rc
-                with rc._CACHE_LOCK:
-                    rc._DHCP_CACHE["fetched_at"] = 0.0
-            return res
-        return {"ok": False, "error": "unsupported_vendor",
-                "message": f"Login test is not implemented for '{client.vendor}'."}
+        elif client.vendor == "tenda":
+            res = client.login_tenda()
+        else:
+            return {"ok": False, "error": "unsupported_vendor",
+                    "message": f"Automated login is not built for '{client.vendor}'. Use 'Router page' to open your router inside NetGuardian."}
+
+        if res.get("ok"):
+            # Fresh login: force the device-name cache to refetch now instead
+            # of waiting out its TTL.
+            from core import router_client as rc
+            with rc._CACHE_LOCK:
+                rc._DHCP_CACHE["fetched_at"] = 0.0
+        return res
 
     def get_router_device_counters(self) -> Dict[str, Any]:
         """Returns real router-reported counters, or a clear unsupported status."""
@@ -978,6 +1025,11 @@ class NetGuardianBridge:
         return result
 
     def shutdown(self):
+        try:
+            from core.device_meter import get_device_meter
+            get_device_meter().stop()
+        except Exception:
+            pass
         try:
             ProcessMonitor.clear_all_pauses()   # never leave an app offline
         except Exception:

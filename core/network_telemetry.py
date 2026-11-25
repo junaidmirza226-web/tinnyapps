@@ -233,6 +233,7 @@ class NetworkTelemetry:
         self.gateway_mac = ""
         self.subnet_mask = "255.255.255.0"
         self.adapter_name = "Wi-Fi"
+        self.adapter_type: int = 0
 
         # Dynamic PC Hardware Detection (Dell, HP, ThinkPad, Asus, etc.)
         self.pc_info = self.get_hardware_info()
@@ -364,6 +365,7 @@ class NetworkTelemetry:
                         self.local_ip = ip
                         self.subnet_mask = mask if mask else "255.255.255.0"
                         self.adapter_name = desc
+                        self.adapter_type = int(a.Type)
                         if a.AddressLength >= 6:
                             self.local_mac = ":".join(f"{b & 0xFF:02x}" for b in a.Address[:a.AddressLength])
                         break
@@ -379,6 +381,29 @@ class NetworkTelemetry:
         self._last_in = in_b
         self._last_out = out_b
         self._last_time = time.perf_counter()
+
+    def get_connection_medium(self) -> Dict[str, Any]:
+        """Reports honestly whether the active gateway adapter is wired Ethernet or Wi-Fi."""
+        desc = (self.adapter_name or "").lower()
+        is_virtual = any(x in desc for x in (
+            "wi-fi", "wifi", "wireless", "802.11", "bluetooth",
+            "virtual", "vpn", "tunnel", "tailscale", "loopback",
+        ))
+        if self.adapter_type == 6 and not is_virtual:
+            medium = "ethernet"
+            is_wired = True
+        elif self.adapter_type == 71 or any(w in desc for w in ("wi-fi", "wifi", "wireless", "802.11")):
+            medium = "wifi"
+            is_wired = False
+        else:
+            medium = "unknown"
+            is_wired = False
+
+        return {
+            "is_wired": is_wired,
+            "medium": medium,
+            "adapter": self.adapter_name or "",
+        }
 
     def _get_active_octets(self):
         pTable = ctypes.POINTER(MIB_IF_TABLE2)()
@@ -458,18 +483,24 @@ class NetworkTelemetry:
         }
 
     @staticmethod
-    def _rate_block(ip: str, rates: Dict[str, Any], is_self: bool) -> Dict[str, Any]:
+    def _rate_block(
+        ip: str,
+        rates: Dict[str, Any],
+        is_self: bool,
+        is_gateway: bool = False,
+    ) -> Dict[str, Any]:
         """
         Sprint 3 / Feature B: builds the per-device rate block.
 
         For 'This PC' we already know the hardware counters, so use them.
+        Never apply client ARP metering to This PC or the Main Router Gateway.
         For every other device we return the measured rate when we truly have
         one, otherwise an explicit unknown (dl_bps=None) so the UI shows '—'
         instead of a fake 0 KB/s.
         """
         data = rates.get(ip) if rates else None
 
-        if not data and not is_self:
+        if not data and not is_self and not is_gateway:
             try:
                 from core.device_meter import get_device_meter
                 dm = get_device_meter()
@@ -896,9 +927,22 @@ class NetworkTelemetry:
         # Sprint 3 / Feature B: real per-device throughput where it is measurable.
         live_rates: Dict[str, Any] = {}
         try:
-            live_rates = get_meter().sample(self.gateway_ip, cfg)
+            live_rates = get_meter().sample(self.gateway_ip, cfg, local_ip=self.local_ip)
         except Exception:
             live_rates = {}
+
+        # Populate This PC's own exact hardware octet throughput so the device row
+        # always matches the main Live Speed panel on the left.
+        if self.local_ip and self.local_ip != "127.0.0.1" and self._last_in > 0:
+            if self.local_ip not in live_rates or live_rates[self.local_ip].get("source") != "router":
+                live_rates[self.local_ip] = {
+                    "dl_bps": round(self.smooth_dl_bps, 1),
+                    "ul_bps": round(self.smooth_ul_bps, 1),
+                    "dl_formatted": self.format_bytes(self.smooth_dl_bps),
+                    "ul_formatted": self.format_bytes(self.smooth_ul_bps),
+                    "source": "this_pc",
+                    "confidence": "measured",
+                }
 
         tagged = cfg.get("tagged_devices", {})
         discovered: Dict[str, str] = {}
@@ -992,7 +1036,10 @@ class NetworkTelemetry:
                 dev_type = "pc"
                 router_origin = "This PC (Local)"
             elif is_gateway:
-                # Dynamic Gateway resolution
+                # Dynamic Gateway resolution (any router brand, zero password required)
+                gw_ident = identities.get(ip_str) or {}
+                gw_friendly = (gw_ident.get("friendly_name") or "").strip()
+                gw_model = (gw_ident.get("model") or "").strip()
                 if is_hotspot_net:
                     name = f"Mobile Hotspot ({ssid_name or 'Phone'})"
                     model = "Cellular Wi-Fi Hotspot Gateway"
@@ -1000,12 +1047,22 @@ class NetworkTelemetry:
                 elif oui in KNOWN_MACS:
                     gw_brand = KNOWN_MACS[oui]["brand"]
                     name = f"{gw_brand} (Main Gateway)"
-                    model = KNOWN_MACS[oui].get("model", "Broadband Gateway")
+                    model = gw_model or KNOWN_MACS[oui].get("model", "Broadband Gateway")
                     router_origin = f"{gw_brand} Gateway"
                 else:
-                    name = f"Router Gateway ({ip_str})"
-                    model = f"Default Gateway • {self.gateway_ip}"
-                    router_origin = "Main Router Gateway"
+                    gw_maker = maker_for_mac(mac_str) if mac_str else None
+                    if gw_friendly:
+                        name = f"{gw_friendly} (Main Gateway)"
+                        model = gw_model or (f"{gw_maker} • {self.gateway_ip}" if gw_maker else f"Gateway • {self.gateway_ip}")
+                        router_origin = f"{gw_maker} Gateway" if gw_maker else "Main Router Gateway"
+                    elif gw_maker:
+                        name = f"{gw_maker} Router (Main Gateway)"
+                        model = gw_model or f"Default Gateway • {self.gateway_ip}"
+                        router_origin = f"{gw_maker} Gateway"
+                    else:
+                        name = f"Router Gateway ({ip_str})"
+                        model = f"Default Gateway • {self.gateway_ip}"
+                        router_origin = "Main Router Gateway"
                 dev_type = "gateway"
             elif oui in KNOWN_MACS:
                 k_info = KNOWN_MACS[oui]
@@ -1118,7 +1175,7 @@ class NetworkTelemetry:
                 # Sprint 10a: the router measures this device's speed but the
                 # unit is not confirmed yet. The UI says "?" instead of a number.
                 "rate_unit_pending": bool(ident.get("rate_unit_pending")),
-                "live_rate": self._rate_block(ip_str, live_rates, is_self)
+                "live_rate": self._rate_block(ip_str, live_rates, is_self, is_gateway=is_gateway)
             })
 
         # Merge persistent household registry (for devices on home router when on home network)

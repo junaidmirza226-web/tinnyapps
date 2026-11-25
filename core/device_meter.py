@@ -81,19 +81,40 @@ def check_packet_helper() -> Dict[str, Any]:
     }
 
 
+_VIRTUAL_ADAPTER_HINTS = (
+    "wan miniport",
+    "loopback",
+    "bluetooth",
+    "virtual",
+    "wi-fi direct",
+    "native wifi",
+    "tailscale",
+    "tunnel",
+    "filter",
+    "scheduler",
+    "wfp",
+    "lightweight",
+    "vpn",
+    "hyper-v",
+    "vmware",
+    "vbox",
+)
+
+
+def _is_virtual_desc(desc: str) -> bool:
+    d = (desc or "").lower()
+    return any(h in d for h in _VIRTUAL_ADAPTER_HINTS)
+
+
 def find_pcap_device_for_adapter(target_desc: str = "") -> Optional[bytes]:
-    """Finds the Npcap device name corresponding to the active network adapter."""
+    """Finds the physical Npcap device name corresponding to the active network adapter."""
     try:
         system_root = os.environ.get("SystemRoot", r"C:\Windows")
         candidate_paths = [
             os.path.join(system_root, "System32", "Npcap", "wpcap.dll"),
             os.path.join(system_root, "System32", "wpcap.dll"),
         ]
-        pcap_dll = None
-        for p in candidate_paths:
-            if os.path.exists(p):
-                pcap_dll = p
-                break
+        pcap_dll = next((p for p in candidate_paths if os.path.exists(p)), None)
         if not pcap_dll:
             return None
 
@@ -118,27 +139,33 @@ def find_pcap_device_for_adapter(target_desc: str = "") -> Optional[bytes]:
         if lib.pcap_findalldevs(ctypes.byref(devs), err) != 0:
             return None
 
-        selected_name = None
+        all_devs: List[Tuple[bytes, str]] = []
         curr = devs
-        candidates = []
         while curr:
             d = curr.contents
-            name = d.name
-            desc = (d.description or b"").decode("utf-8", "replace").lower()
-            candidates.append((name, desc))
-            if target_desc and target_desc.lower() in desc:
-                selected_name = name
-                break
+            all_devs.append((d.name, (d.description or b"").decode("utf-8", "replace")))
             curr = d.next
 
-        if not selected_name:
-            for name, desc in candidates:
-                if "wi-fi" in desc or "wireless" in desc or "802.11" in desc:
+        physical = [(n, desc) for n, desc in all_devs if not _is_virtual_desc(desc) and b"Loopback" not in (n or b"")]
+        pool = physical if physical else all_devs
+
+        selected_name = None
+        target_low = (target_desc or "").strip().lower()
+        if target_low:
+            for name, desc in pool:
+                if target_low in desc.lower():
                     selected_name = name
                     break
 
-        if not selected_name and candidates:
-            selected_name = candidates[0][0]
+        if not selected_name:
+            for name, desc in pool:
+                dl = desc.lower()
+                if any(k in dl for k in ("ethernet", "gbe", "pci", "wi-fi", "wireless", "802.11")):
+                    selected_name = name
+                    break
+
+        if not selected_name and pool:
+            selected_name = pool[0][0]
 
         lib.pcap_freealldevs(devs)
         return selected_name
@@ -199,6 +226,122 @@ def build_arp_packet(
     return eth_header + arp_payload
 
 
+class _pcap_pkthdr(ctypes.Structure):
+    """Npcap / WinPcap packet header (16 bytes on Windows LLP64)."""
+    _fields_ = [
+        ("tv_sec", ctypes.c_long),
+        ("tv_usec", ctypes.c_long),
+        ("caplen", ctypes.c_uint32),
+        ("len", ctypes.c_uint32),
+    ]
+
+
+def prepare_forwarded_frame(
+    raw_frame: bytes,
+    local_mac_b: bytes,
+    gateway_mac_b: bytes,
+    local_ip: str = "",
+    gateway_ip: str = "",
+    tracked_ips: Optional[Set[str]] = None,
+    device_macs: Optional[Dict[str, str]] = None,
+    target_ip: str = "",
+    meter_all: bool = True,
+) -> Optional[Tuple[str, int, int, Optional[bytes]]]:
+    """
+    Inspects an incoming Layer-2 Ethernet IPv4 frame and returns
+    (device_ip, dl_bytes, ul_bytes, forwarded_frame_bytes) or None.
+
+    Enforces strict loop prevention (skips frames with src_mac == local_mac),
+    unicast addressing (dst_mac == local_mac), excludes broadcast/multicast,
+    and excludes This PC / Router gateway from being treated as tracked clients.
+    """
+    if not raw_frame or len(raw_frame) < 34:
+        return None
+
+    dst_mac_b = raw_frame[0:6]
+    src_mac_b = raw_frame[6:12]
+    eth_type = struct.unpack("!H", raw_frame[12:14])[0]
+    if eth_type != 0x0800:
+        return None
+
+    # Ignore packets transmitted or forwarded by this PC itself to prevent loops and double counting
+    if local_mac_b and local_mac_b != b"\x00" * 6 and src_mac_b == local_mac_b:
+        return None
+
+    # Only process/forward unicast frames routed to this PC's interface
+    if local_mac_b and local_mac_b != b"\x00" * 6 and dst_mac_b != local_mac_b:
+        return None
+
+    # Drop Layer-2 broadcast or multicast frames
+    if dst_mac_b == b"\xff" * 6 or (dst_mac_b[0] & 0x01) != 0:
+        return None
+
+    ip_ihl = (raw_frame[14] & 0x0F) * 4
+    if ip_ihl < 20 or len(raw_frame) < 14 + ip_ihl:
+        return None
+
+    tot_len = struct.unpack("!H", raw_frame[16:18])[0]
+    if tot_len < ip_ihl:
+        return None
+
+    src_ip = socket.inet_ntoa(raw_frame[26:30])
+    dst_ip = socket.inet_ntoa(raw_frame[30:34])
+
+    # Ignore broadcast/multicast IPv4 and loopback
+    for chk_ip in (src_ip, dst_ip):
+        if (
+            chk_ip.startswith("127.")
+            or chk_ip.startswith("224.")
+            or chk_ip.startswith("239.")
+            or chk_ip.endswith(".255")
+            or chk_ip in ("0.0.0.0", "255.255.255.255")
+        ):
+            return None
+
+    # Never meter or forward traffic belonging to This PC itself
+    if local_ip and (src_ip == local_ip or dst_ip == local_ip):
+        return None
+
+    tracked = tracked_ips or set()
+    macs = device_macs or {}
+    valid_gw = bool(gateway_mac_b and gateway_mac_b != b"\x00" * 6 and gateway_mac_b != b"\xff" * 6)
+    valid_local = bool(local_mac_b and local_mac_b != b"\x00" * 6)
+
+    def _is_client_match(ip_val: str) -> bool:
+        if not ip_val or (gateway_ip and ip_val == gateway_ip) or (local_ip and ip_val == local_ip):
+            return False
+        if meter_all:
+            return ip_val in tracked
+        return bool(target_ip) and ip_val == target_ip
+
+    # Upload path: Tracked phone -> This PC -> Router (or LAN peer)
+    if _is_client_match(src_ip):
+        peer_mac = macs.get(dst_ip, "")
+        peer_mac_b = mac_to_bytes(peer_mac) if peer_mac else b"\x00" * 6
+        if peer_mac_b != b"\x00" * 6 and peer_mac_b != b"\xff" * 6:
+            next_hop_mac = peer_mac_b
+        elif valid_gw:
+            next_hop_mac = gateway_mac_b
+        else:
+            next_hop_mac = b"\x00" * 6
+
+        fwd = None
+        if valid_local and next_hop_mac != b"\x00" * 6 and src_mac_b != next_hop_mac:
+            fwd = next_hop_mac + local_mac_b + raw_frame[12:]
+        return (src_ip, 0, tot_len, fwd)
+
+    # Download path: Router (or Internet) -> This PC -> Tracked phone
+    if _is_client_match(dst_ip):
+        t_mac_str = macs.get(dst_ip, "")
+        t_mac_b = mac_to_bytes(t_mac_str) if t_mac_str else b"\x00" * 6
+        fwd = None
+        if valid_local and t_mac_b != b"\x00" * 6 and t_mac_b != b"\xff" * 6 and src_mac_b != t_mac_b:
+            fwd = t_mac_b + local_mac_b + raw_frame[12:]
+        return (dst_ip, tot_len, 0, fwd)
+
+    return None
+
+
 class DeviceMeter:
     """
     Coordinates live bandwidth metering across devices using Npcap packet capture
@@ -215,6 +358,7 @@ class DeviceMeter:
         self._device_macs: Dict[str, str] = {}  # ip -> mac
         self._gateway_ip: str = ""
         self._gateway_mac: str = ""
+        self._local_ip: str = ""
         self._local_mac: str = ""
         self._adapter_name: str = ""
         self._error: str = ""
@@ -258,15 +402,27 @@ class DeviceMeter:
         gw_prefix = ".".join(self._gateway_ip.split(".")[:3]) + "."
         return ip.startswith(gw_prefix)
 
+    def _is_excluded_host(self, ip: str) -> bool:
+        """This PC and the Main Router Gateway must never be metered as client devices."""
+        clean = (ip or "").strip()
+        if not clean:
+            return True
+        if clean == self._gateway_ip:
+            return True
+        if self._local_ip and clean == self._local_ip:
+            return True
+        return False
+
     def register_device(self, ip: str, mac: str = "") -> None:
-        """Dynamically registers or updates a device in active metering."""
+        """Dynamically registers or updates a client device in active metering."""
         with self._lock:
-            if not ip or ip == self._gateway_ip:
+            clean_ip = (ip or "").strip()
+            if self._is_excluded_host(clean_ip):
                 return
             if self._meter_all:
-                self._tracked_ips.add(ip)
+                self._tracked_ips.add(clean_ip)
             if mac and mac != "--":
-                self._device_macs[ip] = mac
+                self._device_macs[clean_ip] = mac
 
     def start(
         self,
@@ -275,7 +431,8 @@ class DeviceMeter:
         gateway_ip: str,
         gateway_mac: str,
         local_mac: str = "",
-        adapter_name: str = ""
+        adapter_name: str = "",
+        local_ip: str = "",
     ) -> Dict[str, Any]:
         """
         Activates Device Meter mode for a single target device.
@@ -295,13 +452,24 @@ class DeviceMeter:
             self._meter_all = False
             self._target_ip = target_ip.strip()
             self._target_mac = target_mac.strip()
+            self._gateway_ip = gateway_ip.strip()
+            self._gateway_mac = gateway_mac.strip()
+            self._local_ip = local_ip.strip()
+            self._local_mac = local_mac.strip()
+            self._adapter_name = adapter_name.strip()
+
+            if self._is_excluded_host(self._target_ip):
+                self._state = "error"
+                self._error = "This PC and the Router Gateway cannot be metered via ARP."
+                return self.status()
+
             self._tracked_ips = {self._target_ip}
             if self._target_mac:
                 self._device_macs[self._target_ip] = self._target_mac
-            self._gateway_ip = gateway_ip.strip()
-            self._gateway_mac = gateway_mac.strip()
-            self._local_mac = local_mac.strip()
-            self._adapter_name = adapter_name.strip()
+            self._byte_totals.clear()
+            self._prev_bytes.clear()
+            self._smoothed_dl_map.clear()
+            self._smoothed_ul_map.clear()
             self._error = ""
             self._running = True
             self._state = "running"
@@ -320,11 +488,12 @@ class DeviceMeter:
         gateway_mac: str,
         target_devices: Optional[List[Dict[str, str]]] = None,
         local_mac: str = "",
-        adapter_name: str = ""
+        adapter_name: str = "",
+        local_ip: str = "",
     ) -> Dict[str, Any]:
         """
-        Activates Master Device Meter mode for all connected devices.
-        Checks for packet helper (Npcap) first.
+        Activates Master Device Meter mode for all connected client devices.
+        Checks for packet helper (Npcap) first and excludes This PC & Gateway.
         """
         with self._lock:
             helper = check_packet_helper()
@@ -344,22 +513,27 @@ class DeviceMeter:
             self._meter_all = True
             self._target_ip = ""
             self._target_mac = ""
+            self._gateway_ip = gateway_ip.strip()
+            self._gateway_mac = gateway_mac.strip()
+            self._local_ip = local_ip.strip()
+            self._local_mac = local_mac.strip()
+            self._adapter_name = adapter_name.strip()
             self._tracked_ips = set()
             self._device_macs = {}
+            self._byte_totals.clear()
+            self._prev_bytes.clear()
+            self._smoothed_dl_map.clear()
+            self._smoothed_ul_map.clear()
 
             if target_devices:
                 for dev in target_devices:
-                    ip = dev.get("ip")
-                    mac = dev.get("mac")
-                    if ip and not dev.get("is_self") and not dev.get("is_gateway"):
+                    ip = (dev.get("ip") or "").strip()
+                    mac = (dev.get("mac") or "").strip()
+                    if ip and not dev.get("is_self") and not dev.get("is_gateway") and not self._is_excluded_host(ip):
                         self._tracked_ips.add(ip)
                         if mac and mac != "--":
                             self._device_macs[ip] = mac
 
-            self._gateway_ip = gateway_ip.strip()
-            self._gateway_mac = gateway_mac.strip()
-            self._local_mac = local_mac.strip()
-            self._adapter_name = adapter_name.strip()
             self._error = ""
             self._running = True
             self._state = "running"
@@ -401,20 +575,20 @@ class DeviceMeter:
             return self.status()
 
     def get_metered_ips(self) -> List[str]:
-        """Returns the list of currently metered IPs."""
+        """Returns the list of currently metered client IPs."""
         with self._lock:
             if self._state != "running":
                 return []
             if self._meter_all:
-                return list(self._tracked_ips)
-            if self._target_ip:
+                return [ip for ip in self._tracked_ips if not self._is_excluded_host(ip)]
+            if self._target_ip and not self._is_excluded_host(self._target_ip):
                 return [self._target_ip]
             return []
 
     def _pcap_worker_loop(self) -> None:
         """
         Background worker loop that captures live packets via Npcap,
-        tallies byte throughput per device, and forwards frames at line speed.
+        tallies byte throughput per device, and forwards full frames at line speed.
         """
         pcap_dev = find_pcap_device_for_adapter(self._adapter_name)
         if not pcap_dev:
@@ -434,24 +608,39 @@ class DeviceMeter:
             lib.pcap_open_live.restype = ctypes.c_void_p
             lib.pcap_open_live.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
             lib.pcap_close.argtypes = [ctypes.c_void_p]
-            lib.pcap_next_ex.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte))]
+            lib.pcap_next_ex.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.POINTER(_pcap_pkthdr)),
+                ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte)),
+            ]
             lib.pcap_next_ex.restype = ctypes.c_int
             lib.pcap_sendpacket.restype = ctypes.c_int
             lib.pcap_sendpacket.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+            if hasattr(lib, "pcap_setmintocopy"):
+                lib.pcap_setmintocopy.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                lib.pcap_setmintocopy.restype = ctypes.c_int
 
             err = ctypes.create_string_buffer(256)
-            handle = lib.pcap_open_live(pcap_dev, 65535, 1, 20, err)
+            handle = lib.pcap_open_live(pcap_dev, 65535, 1, 5, err)
             if not handle:
                 return
 
-            header_p = ctypes.c_void_p()
+            try:
+                if hasattr(lib, "pcap_setmintocopy"):
+                    lib.pcap_setmintocopy(handle, 0)
+            except Exception:
+                pass
+
+            header_p = ctypes.POINTER(_pcap_pkthdr)()
             data_p = ctypes.POINTER(ctypes.c_ubyte)()
+            l_mac_b = mac_to_bytes(self._local_mac) if self._local_mac else b"\x00" * 6
+            g_mac_b = mac_to_bytes(self._gateway_mac) if self._gateway_mac else b"\x00" * 6
 
             last_arp_announce = 0.0
 
             while self._running:
                 now = time.time()
-                # Send periodic ARP redirection burst every 1.5 seconds
+                # Refresh ARP redirection every 1.5 seconds
                 if now - last_arp_announce > 1.5:
                     last_arp_announce = now
                     self._send_arp_routing_burst(handle, lib)
@@ -460,56 +649,72 @@ class DeviceMeter:
                 if res != 1:
                     continue
 
-                raw = ctypes.string_at(data_p, 64)
-                if len(raw) < 34:
+                caplen = int(header_p.contents.caplen)
+                if caplen < 34 or caplen > 65535:
                     continue
 
+                raw = ctypes.string_at(data_p, caplen)
+
+                # Learn device MACs from incoming ARP traffic (skip our own transmissions)
                 eth_type = struct.unpack("!H", raw[12:14])[0]
-                if eth_type == 0x0806 and len(raw) >= 42:
-                    # RFC 826 ARP Frame: learn active device IPs & MACs on subnet
+                if eth_type == 0x0806 and caplen >= 42:
+                    if l_mac_b != b"\x00" * 6 and raw[6:12] == l_mac_b:
+                        continue
                     arp_sender_ip = socket.inet_ntoa(raw[28:32])
                     arp_sender_mac = ":".join(f"{b:02x}" for b in raw[22:28])
-                    if self._is_local_subnet(arp_sender_ip) and arp_sender_ip != self._gateway_ip:
-                        with self._lock:
+                    with self._lock:
+                        if self._is_local_subnet(arp_sender_ip) and not self._is_excluded_host(arp_sender_ip):
                             if self._meter_all:
                                 self._tracked_ips.add(arp_sender_ip)
                             if arp_sender_mac and not arp_sender_mac.startswith("ff:") and not arp_sender_mac.startswith("00:00:00"):
                                 self._device_macs[arp_sender_ip] = arp_sender_mac
                     continue
 
-                if eth_type != 0x0800:  # IPv4 only
+                if eth_type != 0x0800:
                     continue
 
-                tot_len = struct.unpack("!H", raw[16:18])[0]
-                src_ip = socket.inet_ntoa(raw[26:30])
-                dst_ip = socket.inet_ntoa(raw[30:34])
-
-                # Learn MAC and IP dynamically from traffic on local subnet
-                src_mac = ":".join(f"{b:02x}" for b in raw[6:12])
-                dst_mac = ":".join(f"{b:02x}" for b in raw[0:6])
-
-                # Tally download / upload
                 with self._lock:
-                    if self._meter_all:
-                        if self._is_local_subnet(src_ip) and src_ip != self._gateway_ip:
-                            self._tracked_ips.add(src_ip)
-                            if src_mac and not src_mac.startswith("ff:") and not src_mac.startswith("00:00:00"):
-                                self._device_macs[src_ip] = src_mac
+                    tracked_snap = set(self._tracked_ips)
+                    macs_snap = dict(self._device_macs)
+                    local_ip = self._local_ip
+                    gw_ip = self._gateway_ip
+                    target_ip = self._target_ip
+                    meter_all = self._meter_all
 
-                        if self._is_local_subnet(dst_ip) and dst_ip != self._gateway_ip:
-                            self._tracked_ips.add(dst_ip)
-                            if dst_mac and not dst_mac.startswith("ff:") and not dst_mac.startswith("00:00:00"):
-                                self._device_macs[dst_ip] = dst_mac
+                parsed = prepare_forwarded_frame(
+                    raw,
+                    local_mac_b=l_mac_b,
+                    gateway_mac_b=g_mac_b,
+                    local_ip=local_ip,
+                    gateway_ip=gw_ip,
+                    tracked_ips=tracked_snap,
+                    device_macs=macs_snap,
+                    target_ip=target_ip,
+                    meter_all=meter_all,
+                )
+                if not parsed:
+                    continue
 
-                    if src_ip in self._tracked_ips or (not self._meter_all and src_ip == self._target_ip):
-                        cur = self._byte_totals.get(src_ip, (0, 0))
-                        self._byte_totals[src_ip] = (cur[0], cur[1] + tot_len)
+                dev_ip, dl_b, ul_b, fwd_frame = parsed
 
-                    if dst_ip in self._tracked_ips or (not self._meter_all and dst_ip == self._target_ip):
-                        cur = self._byte_totals.get(dst_ip, (0, 0))
-                        self._byte_totals[dst_ip] = (cur[0] + tot_len, cur[1])
+                # Forward full frame immediately so devices keep full connectivity
+                if fwd_frame:
+                    try:
+                        lib.pcap_sendpacket(handle, fwd_frame, len(fwd_frame))
+                    except Exception:
+                        pass
 
-            # Cleanup
+                with self._lock:
+                    if not self._is_excluded_host(dev_ip):
+                        cur = self._byte_totals.get(dev_ip, (0, 0))
+                        self._byte_totals[dev_ip] = (cur[0] + dl_b, cur[1] + ul_b)
+
+            # Immediate raw Layer-2 ARP restore before releasing handle
+            try:
+                self._restore_arp_on_handle(handle, lib)
+            except Exception:
+                pass
+
             try:
                 lib.pcap_close(handle)
             except Exception:
@@ -518,23 +723,31 @@ class DeviceMeter:
             pass
 
     def _send_arp_routing_burst(self, handle: Any, lib: Any) -> None:
-        """Sends periodic ARP packets so traffic from metered devices routes through PC."""
+        """Sends periodic ARP packets so traffic from metered client devices routes through PC."""
         if not self._gateway_ip or not self._local_mac:
             return
 
         g_ip_b = ip_to_bytes(self._gateway_ip)
         l_mac_b = mac_to_bytes(self._local_mac)
+        g_mac_b = mac_to_bytes(self._gateway_mac) if self._gateway_mac else b"\xff\xff\xff\xff\xff\xff"
 
-        targets = list(self._tracked_ips) if self._meter_all else ([self._target_ip] if self._target_ip else [])
+        with self._lock:
+            raw_targets = list(self._tracked_ips) if self._meter_all else ([self._target_ip] if self._target_ip else [])
+            targets = [t for t in raw_targets if not self._is_excluded_host(t)]
+            macs_snap = dict(self._device_macs)
+
         for tip in targets:
-            t_mac_str = self._device_macs.get(tip, "")
-            t_mac_b = mac_to_bytes(t_mac_str) if t_mac_str else b"\xff\xff\xff\xff\xff\xff"
+            t_mac_str = macs_snap.get(tip, "")
+            if not t_mac_str or t_mac_str == "--":
+                continue  # Only send targeted unicast ARP when real MAC is known
+            t_mac_b = mac_to_bytes(t_mac_str)
+            if t_mac_b == b"\x00" * 6 or t_mac_b == l_mac_b:
+                continue
             t_ip_b = ip_to_bytes(tip)
 
-            # Tell target device: Gateway IP is at PC MAC
+            # Tell target phone: Gateway IP is at PC MAC
             pkt1 = build_arp_packet(2, l_mac_b, g_ip_b, t_mac_b, t_ip_b)
-            # Tell Gateway: Target IP is at PC MAC
-            g_mac_b = mac_to_bytes(self._gateway_mac) if self._gateway_mac else b"\xff\xff\xff\xff\xff\xff"
+            # Tell Gateway: Target phone IP is at PC MAC
             pkt2 = build_arp_packet(2, l_mac_b, t_ip_b, g_mac_b, g_ip_b)
 
             try:
@@ -543,6 +756,33 @@ class DeviceMeter:
             except Exception:
                 pass
 
+    def _restore_arp_on_handle(self, handle: Any, lib: Any) -> None:
+        """Sends genuine Layer-2 RFC 826 gratuitous ARP restoration packets via Npcap handle."""
+        if not self._gateway_ip:
+            return
+        g_ip_b = ip_to_bytes(self._gateway_ip)
+        g_mac_b = mac_to_bytes(self._gateway_mac) if self._gateway_mac else b"\x00" * 6
+        if g_mac_b == b"\x00" * 6:
+            return
+
+        with self._lock:
+            raw_targets = list(self._tracked_ips) if self._meter_all else ([self._target_ip] if self._target_ip else [])
+            targets = [t for t in raw_targets if not self._is_excluded_host(t)]
+            macs_snap = dict(self._device_macs)
+
+        for tip in targets:
+            t_mac_str = macs_snap.get(tip, self._target_mac)
+            t_mac_b = mac_to_bytes(t_mac_str) if t_mac_str else b"\xff\xff\xff\xff\xff\xff"
+            t_ip_b = ip_to_bytes(tip)
+            pkt_to_target = build_arp_packet(2, g_mac_b, g_ip_b, t_mac_b, t_ip_b)
+            pkt_to_gateway = build_arp_packet(2, t_mac_b, t_ip_b, g_mac_b, g_ip_b)
+            for _ in range(5):
+                try:
+                    lib.pcap_sendpacket(handle, pkt_to_target, len(pkt_to_target))
+                    lib.pcap_sendpacket(handle, pkt_to_gateway, len(pkt_to_gateway))
+                except Exception:
+                    pass
+
     def _restore_arp_pair(
         self,
         target_ip: str,
@@ -550,53 +790,58 @@ class DeviceMeter:
         gateway_ip: str,
         gateway_mac: str
     ) -> None:
-        """Restores a single target <-> gateway pair via gratuitous ARP."""
-        if not target_ip or not gateway_ip:
+        """Restores a single target <-> gateway pair via gratuitous ARP (kept for safe standalone/watchdog calls)."""
+        if not target_ip or not gateway_ip or not target_mac or not gateway_mac:
             return
 
         t_ip_b = ip_to_bytes(target_ip)
         g_ip_b = ip_to_bytes(gateway_ip)
         t_mac_b = mac_to_bytes(target_mac)
         g_mac_b = mac_to_bytes(gateway_mac)
+        if t_mac_b == b"\x00" * 6 or g_mac_b == b"\x00" * 6:
+            return
 
-        bcast_mac = b"\xff\xff\xff\xff\xff\xff"
-        target_dest_mac = t_mac_b if t_mac_b != b"\x00" * 6 else bcast_mac
-        gateway_dest_mac = g_mac_b if g_mac_b != b"\x00" * 6 else bcast_mac
-
-        pkt_to_target = build_arp_packet(
-            op=2,
-            sender_mac=g_mac_b,
-            sender_ip=g_ip_b,
-            target_mac=target_dest_mac,
-            target_ip=t_ip_b
-        )
-        pkt_to_gateway = build_arp_packet(
-            op=2,
-            sender_mac=t_mac_b,
-            sender_ip=t_ip_b,
-            target_mac=gateway_dest_mac,
-            target_ip=g_ip_b
-        )
+        pkt_to_target = build_arp_packet(2, g_mac_b, g_ip_b, t_mac_b, t_ip_b)
+        pkt_to_gateway = build_arp_packet(2, t_mac_b, t_ip_b, g_mac_b, g_ip_b)
 
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            for _ in range(5):
-                try:
-                    s.sendto(pkt_to_target, (target_ip, 0))
-                    s.sendto(pkt_to_gateway, (gateway_ip, 0))
-                except Exception:
-                    pass
-            s.close()
+            pcap_dev = find_pcap_device_for_adapter(self._adapter_name)
+            system_root = os.environ.get("SystemRoot", r"C:\Windows")
+            pcap_dll = next(
+                (p for p in (
+                    os.path.join(system_root, "System32", "Npcap", "wpcap.dll"),
+                    os.path.join(system_root, "System32", "wpcap.dll"),
+                ) if os.path.exists(p)),
+                None,
+            )
+            if pcap_dev and pcap_dll:
+                lib = ctypes.cdll.LoadLibrary(pcap_dll)
+                lib.pcap_open_live.restype = ctypes.c_void_p
+                lib.pcap_open_live.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
+                lib.pcap_close.argtypes = [ctypes.c_void_p]
+                lib.pcap_sendpacket.restype = ctypes.c_int
+                lib.pcap_sendpacket.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+                err = ctypes.create_string_buffer(256)
+                h = lib.pcap_open_live(pcap_dev, 65535, 0, 5, err)
+                if h:
+                    try:
+                        for _ in range(3):
+                            lib.pcap_sendpacket(h, pkt_to_target, len(pkt_to_target))
+                            lib.pcap_sendpacket(h, pkt_to_gateway, len(pkt_to_gateway))
+                    finally:
+                        lib.pcap_close(h)
         except Exception:
             pass
 
     def _restore_arp_burst(self) -> None:
-        """Fires rapid gratuitous ARP reply packets to all active targets and gateway."""
+        """Fires rapid gratuitous ARP reply packets to all active client targets and gateway."""
         if not self._gateway_ip:
             return
 
-        targets = list(self._tracked_ips) if self._meter_all else ([self._target_ip] if self._target_ip else [])
+        targets = [
+            t for t in (list(self._tracked_ips) if self._meter_all else ([self._target_ip] if self._target_ip else []))
+            if not self._is_excluded_host(t)
+        ]
         for tip in targets:
             tmac = self._device_macs.get(tip, self._target_mac)
             self._restore_arp_pair(tip, tmac, self._gateway_ip, self._gateway_mac)
@@ -613,42 +858,47 @@ class DeviceMeter:
             last_wall = now_wall
 
     def record_bytes(self, ip: str, dl_bytes: int, ul_bytes: int) -> None:
-        """Records throughput delta for a given IP."""
+        """Records throughput delta for a given client IP."""
         with self._lock:
+            if self._is_excluded_host(ip):
+                return
             cur = self._byte_totals.get(ip, (0, 0))
             self._byte_totals[ip] = (cur[0] + max(0, dl_bytes), cur[1] + max(0, ul_bytes))
 
     def sample(self, ip: str) -> Optional[Dict[str, Any]]:
-        """Returns live measured rates for a device if meter mode is active."""
+        """Returns live measured rates for a client device if meter mode is active."""
         with self._lock:
             if self._state != "running":
                 return None
-            if not self._meter_all and self._target_ip != ip:
+            clean_ip = (ip or "").strip()
+            if self._is_excluded_host(clean_ip):
                 return None
-            if self._meter_all and ip not in self._tracked_ips:
-                self._tracked_ips.add(ip)
+            if not self._meter_all and self._target_ip != clean_ip:
+                return None
+            if self._meter_all and clean_ip not in self._tracked_ips:
+                self._tracked_ips.add(clean_ip)
 
             now = time.perf_counter()
-            prev_t = self._prev_time_map.get(ip, self._prev_time)
+            prev_t = self._prev_time_map.get(clean_ip, self._prev_time)
             dt = max(0.2, now - prev_t) if prev_t > 0 else 1.0
-            cur = self._byte_totals.get(ip, (0, 0))
-            prev = self._prev_bytes.get(ip, (0, 0))
-            self._prev_bytes[ip] = cur
-            self._prev_time_map[ip] = now
+            cur = self._byte_totals.get(clean_ip, (0, 0))
+            prev = self._prev_bytes.get(clean_ip, (0, 0))
+            self._prev_bytes[clean_ip] = cur
+            self._prev_time_map[clean_ip] = now
             self._prev_time = now
 
             raw_dl = max(0, cur[0] - prev[0]) / dt
             raw_ul = max(0, cur[1] - prev[1]) / dt
 
-            prev_dl = self._smoothed_dl_map.get(ip, 0.0)
-            prev_ul = self._smoothed_ul_map.get(ip, 0.0)
+            prev_dl = self._smoothed_dl_map.get(clean_ip, 0.0)
+            prev_ul = self._smoothed_ul_map.get(clean_ip, 0.0)
             ALPHA = 0.55
             s_dl = ALPHA * raw_dl + (1 - ALPHA) * prev_dl
             s_ul = ALPHA * raw_ul + (1 - ALPHA) * prev_ul
-            self._smoothed_dl_map[ip] = s_dl
-            self._smoothed_ul_map[ip] = s_ul
+            self._smoothed_dl_map[clean_ip] = s_dl
+            self._smoothed_ul_map[clean_ip] = s_ul
 
-            if ip == self._target_ip:
+            if clean_ip == self._target_ip:
                 self._smoothed_dl = s_dl
                 self._smoothed_ul = s_ul
 
@@ -659,7 +909,7 @@ class DeviceMeter:
                 "ul_formatted": format_rate(s_ul),
                 "source": "device_meter",
                 "confidence": "measured",
-                "target_ip": ip,
+                "target_ip": clean_ip,
             }
 
     def status(self) -> Dict[str, Any]:
